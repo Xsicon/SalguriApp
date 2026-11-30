@@ -21,7 +21,19 @@ class AppLocalizations {
   late final Map<String, String> _strings =
       locale.languageCode == 'so' ? translationsSo : translationsEn;
 
-  String tr(String key) => _strings[key] ?? key;
+  /// The text for [key] in the current language, with {name} placeholders
+  /// filled from [args].
+  String tr(String key, [Map<String, Object?> args = const {}]) {
+    var text = _strings[key] ?? key;
+    for (final e in args.entries) {
+      text = text.replaceAll('{${e.key}}', '${e.value ?? ''}');
+    }
+    return text;
+  }
+}
+
+extension Translate on BuildContext {
+  String tr(String key, [Map<String, Object?> args = const {}]) => AppLocalizations.of(this).tr(key, args);
 }
 
 class _AppLocalizationsDelegate

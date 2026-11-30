@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
-import '../../services/api_service.dart';
+import '../../core/models/rental.dart';
+import '../../core/utils/error_text.dart';
+import '../../data/services_repository.dart';
 import 'service_booking_confirmation_screen.dart';
 
 // ---------------------------------------------------------------------------
@@ -10,6 +13,7 @@ import 'service_booking_confirmation_screen.dart';
 // ---------------------------------------------------------------------------
 
 class CheckoutServiceItem {
+  final String? id;
   final String name;
   final double price;
   final IconData icon;
@@ -17,6 +21,7 @@ class CheckoutServiceItem {
   final String categoryName;
 
   const CheckoutServiceItem({
+    this.id,
     required this.name,
     required this.price,
     required this.icon,
@@ -27,20 +32,9 @@ class CheckoutServiceItem {
 
 class _TimeSlot {
   final String label;
+  final DateTime at;
   bool isSelected;
-  _TimeSlot(this.label) : isSelected = false;
-}
-
-// Provider name per category
-String _providerFor(String categoryId) {
-  const map = {
-    'electrical': 'FixPro Electrical',
-    'plumbing': 'City Plumbing',
-    'hvac': 'CoolAir Services',
-    'cleaning': 'CleanPro Team',
-    'painting': 'ColorMaster Pro',
-  };
-  return map[categoryId] ?? 'Salguri Provider';
+  _TimeSlot(this.label, this.at) : isSelected = false;
 }
 
 // Generate 3 time slots starting from next rounded hour
@@ -64,7 +58,7 @@ List<_TimeSlot> _generateSlots(AppLocalizations l) {
     final displayHour = hour > 12 ? hour - 12 : (hour == 0 ? 12 : hour);
     final isToday = t.day == now.day;
     final dayLabel = isToday ? l.tr('today') : l.tr('tomorrow');
-    slots.add(_TimeSlot('$dayLabel, $displayHour:$minute $period'));
+    slots.add(_TimeSlot('$dayLabel, $displayHour:$minute $period', t));
   }
   slots.first.isSelected = true;
   return slots;
@@ -83,6 +77,9 @@ class ServiceCheckoutScreen extends StatefulWidget {
   final String propertySubtitle;
   final String description;
 
+  /// The customer's rental: a repair there goes to their property manager.
+  final Rental? rental;
+
   const ServiceCheckoutScreen({
     super.key,
     required this.items,
@@ -92,6 +89,7 @@ class ServiceCheckoutScreen extends StatefulWidget {
     required this.propertyAddress,
     required this.propertySubtitle,
     this.description = '',
+    this.rental,
   });
 
   @override
@@ -104,21 +102,50 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
   // Each item gets its own set of time slots
   List<List<_TimeSlot>>? _itemSlots;
 
-  static const double _platformFeeRate = 0.025; // 2.5%
+  /// The catalogue's guide prices, for orientation only: Salguri sets no
+  /// prices and takes no fee. The provider confirms the price with a quote
+  /// before the work starts, and the customer pays them outside Salguri.
+  double get _guideTotal => widget.items.fold(0.0, (s, i) => s + i.price);
 
-  double get _subtotal => widget.items.fold(0.0, (s, i) => s + i.price);
+  /// Sends the request: for the customer's rental to their property
+  /// manager, otherwise to the best providers near where they are. The
+  /// items' guide prices go as the budget; the times picked as notes.
+  Future<dynamic> _sendRequest() async {
+    final services = ServicesRepository.instance;
+    final locationNeeded = AppLocalizations.of(context).tr('locationNeededForService');
+    final rental = widget.rental;
+    final lease = rental?.lease;
+    final position = (lease?.listingId == null ? null : await services.listingPosition(lease!.listingId!)) ??
+        await services.currentPosition();
+    if (position == null) throw StateError(locationNeeded);
+    final items = widget.items;
+    final times = _selectedSlotLabels();
+    return services.request(
+      categoryId: items.first.categoryId,
+      itemId: items.length == 1 ? items.first.id : null,
+      title: items.map((i) => i.name).join(', '),
+      description: [
+        if (widget.description.isNotEmpty) widget.description,
+        if (times.isNotEmpty) times.join(' | '),
+      ].join('\n'),
+      urgent: widget.urgencyLabel.toLowerCase().contains('urgent') || widget.urgencyLabel.toLowerCase().contains('emergency'),
+      location: ServiceLocation(
+        address: [widget.propertyAddress, widget.propertySubtitle].where((s) => s.trim().isNotEmpty).join(', '),
+        latitude: position.latitude,
+        longitude: position.longitude,
+      ),
+      leaseId: lease?.id,
+      preferredAt: _preferredAt(),
+    );
+  }
 
-  double get _platformFee =>
-      double.parse((_subtotal * _platformFeeRate).toStringAsFixed(2));
-
-  double get _total =>
-      _subtotal + widget.urgencySurcharge + widget.serviceFee + _platformFee;
-
-  String get _requestCategory {
-    final categoryNames = <String>{
-      for (final item in widget.items) item.categoryName,
-    };
-    return categoryNames.join(', ');
+  /// The earliest time the customer picked: providers see it as when the work is wanted.
+  DateTime? _preferredAt() {
+    final picked = (_itemSlots ?? const <List<_TimeSlot>>[])
+        .map((slots) => slots.firstWhere((slot) => slot.isSelected).at)
+        .toList()
+      ..sort();
+    return picked.isEmpty ? null : picked.first;
   }
 
   List<List<_TimeSlot>> _getItemSlots(AppLocalizations l) {
@@ -228,12 +255,6 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
     final urgencyBg = widget.urgencyLabel == 'Emergency'
         ? const Color(0xFFFEE2E2)
         : const Color(0xFFFEF3C7);
-    final provider = _providerFor(item.categoryId);
-    final eta = widget.urgencyLabel == 'Emergency'
-        ? '30 mins'
-        : widget.urgencyLabel == 'Urgent'
-        ? '45 mins'
-        : '1–2 hours';
 
     return Container(
       decoration: BoxDecoration(
@@ -297,7 +318,7 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
                                 borderRadius: BorderRadius.circular(6.r),
                               ),
                               child: Text(
-                                widget.urgencyLabel,
+                                l.tr(widget.urgencyLabel.toLowerCase()),
                                 style: TextStyle(
                                   color: urgencyColor,
                                   fontSize: 11.sp,
@@ -310,46 +331,11 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
                       ),
                       SizedBox(height: 3.h),
                       Text(
-                        provider,
+                        context.tr('svcMatchedProviderHint'),
                         style: TextStyle(
                           color: cs.onSurfaceVariant,
                           fontSize: 13.sp,
                         ),
-                      ),
-                      SizedBox(height: 4.h),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.star_rounded,
-                            color: const Color(0xFFF59E0B),
-                            size: 14.r,
-                          ),
-                          SizedBox(width: 3.w),
-                          Text(
-                            '4.8 (94 reviews)',
-                            style: TextStyle(
-                              color: cs.onSurfaceVariant,
-                              fontSize: 12.sp,
-                            ),
-                          ),
-                          SizedBox(width: 6.w),
-                          Text(
-                            '•',
-                            style: TextStyle(
-                              color: cs.onSurfaceVariant,
-                              fontSize: 12.sp,
-                            ),
-                          ),
-                          SizedBox(width: 6.w),
-                          Text(
-                            'ETA: $eta',
-                            style: TextStyle(
-                              color: AppColors.primary,
-                              fontSize: 12.sp,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
                       ),
                     ],
                   ),
@@ -378,7 +364,7 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
                 ),
                 SizedBox(height: 10.h),
                 SizedBox(
-                  height: 40.h,
+                  height: MediaQuery.textScalerOf(context).scale(40.h),
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: slots.length,
@@ -442,7 +428,6 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
 
   Widget _buildPriceBreakdown(ColorScheme cs) {
     final l = AppLocalizations.of(context);
-    final hasUrgencySurcharge = widget.urgencySurcharge > 0;
 
     return Container(
       padding: EdgeInsets.all(18.r),
@@ -461,56 +446,24 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            l.tr('priceBreakdown'),
-            style: TextStyle(
-              color: cs.onSurfaceVariant,
-              fontSize: 12.sp,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.8,
-            ),
-          ),
-          SizedBox(height: 16.h),
-          _priceRow(l.tr('subtotal'), '\$${_subtotal.toStringAsFixed(2)}', cs),
-          if (hasUrgencySurcharge)
-            _priceRow(
-              '${widget.urgencyLabel} Fee',
-              '+\$${widget.urgencySurcharge.toStringAsFixed(2)}',
-              cs,
-              valueColor: const Color(0xFFF59E0B),
-              icon: Icons.info_outline_rounded,
-            ),
-          _priceRow(
-            l.tr('serviceFee'),
-            '+\$${widget.serviceFee.toStringAsFixed(2)}',
-            cs,
-          ),
-          _priceRow(
-            l.tr('platformFee'),
-            '+\$${_platformFee.toStringAsFixed(2)}',
-            cs,
-          ),
-          Divider(color: cs.outlineVariant, height: 24.h),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                l.tr('totalAmount'),
-                style: TextStyle(
-                  color: cs.onSurface,
-                  fontSize: 15.sp,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              Text(
-                '\$${_total.toStringAsFixed(2)}',
-                style: TextStyle(
-                  color: AppColors.primary,
-                  fontSize: 20.sp,
-                  fontWeight: FontWeight.w800,
+              Icon(Icons.request_quote_outlined, size: 18.r, color: AppColors.primary),
+              SizedBox(width: 8.w),
+              Expanded(
+                child: Text(
+                  l.tr('svcPriceTitle'),
+                  style: TextStyle(color: cs.onSurface, fontSize: 14.sp, fontWeight: FontWeight.w700),
                 ),
               ),
             ],
+          ),
+          SizedBox(height: 12.h),
+          if (_guideTotal > 0)
+            _priceRow(l.tr('svcGuidePrice'), '\$${_guideTotal.toStringAsFixed(2)}', cs),
+          Text(
+            l.tr('svcPriceByQuote'),
+            style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13.sp, height: 1.45),
           ),
         ],
       ),
@@ -580,14 +533,7 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
               : () async {
                   setState(() => _isSubmitting = true);
                   try {
-                    final req = await ApiService.createServiceRequest(
-                      category: _requestCategory,
-                      description: widget.description,
-                      urgency: widget.urgencyLabel,
-                      totalAmount: _total,
-                      paymentMethod: 'Booking',
-                      scheduledTime: _selectedSlotLabels().join(' | '),
-                    );
+                    final req = await _sendRequest();
                     if (!mounted) return;
                     await Navigator.of(context).push(
                       MaterialPageRoute(
@@ -599,19 +545,16 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
                               .map((item) => item.name)
                               .toList(),
                           scheduledTimes: _selectedSlotLabels(),
-                          totalAmount: _total,
+                          guidePrice: _guideTotal,
                           serviceRequestId: req.id,
                         ),
                       ),
                     );
-                  } catch (e, st) {
-                    debugPrint('=== createServiceRequest ERROR ===');
-                    debugPrint('Error: $e');
-                    debugPrint('Stack: $st');
+                  } catch (e) {
                     if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('Error: $e'),
+                        content: Text(errorText(e)),
                         backgroundColor: Colors.red,
                       ),
                     );
@@ -627,7 +570,7 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
             ),
             padding: EdgeInsets.symmetric(vertical: 17.h),
             elevation: 0,
-            textStyle: TextStyle(
+            textStyle: GoogleFonts.poppins(
               fontSize: 15.sp,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.3,
@@ -636,7 +579,7 @@ class _ServiceCheckoutScreenState extends State<ServiceCheckoutScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Text('${l.tr('bookNow')} \$${_total.toStringAsFixed(2)}'),
+              Text(l.tr('sendRequest')),
               SizedBox(width: 8.w),
               Icon(Icons.arrow_forward_rounded, size: 18.r),
             ],

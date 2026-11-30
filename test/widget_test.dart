@@ -1,14 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:salguri/main.dart';
+import 'package:salguri/core/l10n/translations_en.dart';
+import 'package:salguri/core/l10n/translations_so.dart';
 
 void main() {
-  testWidgets('App renders splash then navigates to onboarding',
-      (WidgetTester tester) async {
-    await tester.pumpWidget(const SalguriApp());
-    expect(find.text('SALGURI'), findsOneWidget);
+  test('every text exists in English and Somali', () {
+    expect(translationsSo.keys.toSet(), translationsEn.keys.toSet());
+  });
 
-    // Advance past the 3-second splash delay
-    await tester.pumpAndSettle(const Duration(seconds: 4));
-    expect(find.text('Find Your Dream Home'), findsOneWidget);
+  test('no text is left empty', () {
+    expect(translationsEn.entries.where((e) => e.value.trim().isEmpty), isEmpty);
+    expect(translationsSo.entries.where((e) => e.value.trim().isEmpty), isEmpty);
   });
 }

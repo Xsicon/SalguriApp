@@ -1,11 +1,13 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/models/property.dart';
-import '../../services/api_service.dart';
-import '../../services/supabase_service.dart';
+import '../../core/utils/error_text.dart';
+import '../../data/real_estate_repository.dart';
 import '../rental/my_applications_screen.dart';
+import 'package:salguri/core/l10n/app_localizations.dart';
 
 /// Reached from the property details "APPLY TO RENT" button. Submits a
 /// rental application for staff review — this is the first step of the real
@@ -35,29 +37,19 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
   }
 
   Future<void> _submit() async {
-    final currentUserId = SupabaseService.currentUser?.id;
-    if (p.ownerUserId != null && p.ownerUserId == currentUserId) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('You cannot apply to your own property'),
-          backgroundColor: AppColors.error,
-        ),
-      );
-      return;
-    }
 
     setState(() => _isSubmitting = true);
     try {
-      await ApiService.submitApplication(
-        propertyId: p.id,
-        monthlyIncome: double.tryParse(_incomeController.text),
-        notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+      await RealEstateRepository.instance.apply(
+        listingId: p.id,
+        monthlyIncome: num.tryParse(_incomeController.text.replaceAll(RegExp(r'[^0-9.]'), '')),
+        message: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
       );
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Application submitted — the owner will review it soon.'),
+        SnackBar(
+          content: Text(context.tr('applicationSubmitted')),
           backgroundColor: AppColors.primary,
         ),
       );
@@ -66,14 +58,9 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString();
+      // The server says why, in the person's language (already applied, listing closed...).
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg.contains('already have an active application')
-              ? 'You already have an active application for this property'
-              : 'Error: $msg'),
-          backgroundColor: AppColors.error,
-        ),
+        SnackBar(content: Text(errorText(e)), backgroundColor: AppColors.error),
       );
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
@@ -84,8 +71,9 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.surface,
-      appBar: AppBar(title: const Text('Apply to Rent')),
+      appBar: AppBar(title: Text(context.tr('applyToRentTitle'))),
       body: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -95,7 +83,12 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: _buildSubmitButton(),
+      // Above the keyboard while typing (on iPhone it otherwise hides the button).
+      bottomNavigationBar: AnimatedPadding(
+        duration: const Duration(milliseconds: 120),
+        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+        child: _buildSubmitButton(),
+      ),
     );
   }
 
@@ -104,7 +97,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
       margin: EdgeInsets.all(20.r),
       padding: EdgeInsets.all(16.r),
       decoration: BoxDecoration(
-        color: AppColors.white,
+        color: AppColors.cardBg,
         borderRadius: BorderRadius.circular(18.r),
         boxShadow: [
           BoxShadow(
@@ -122,7 +115,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
               width: 80.w,
               height: 80.h,
               child: p.images.isNotEmpty
-                  ? Image.network(p.images.first, fit: BoxFit.cover,
+                  ? Image(image: CachedNetworkImageProvider(p.images.first), fit: BoxFit.cover,
                       errorBuilder: (context, error, stackTrace) => _imagePlaceholder())
                   : _imagePlaceholder(),
             ),
@@ -183,7 +176,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
       child: Container(
         padding: EdgeInsets.all(20.r),
         decoration: BoxDecoration(
-          color: AppColors.white,
+          color: AppColors.cardBg,
           borderRadius: BorderRadius.circular(18.r),
           boxShadow: [
             BoxShadow(
@@ -197,7 +190,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Applicant Details',
+              context.tr('applicantDetails'),
               style: TextStyle(
                 color: AppColors.textPrimary,
                 fontSize: 18.sp,
@@ -206,13 +199,12 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
             ),
             SizedBox(height: 6.h),
             Text(
-              'The owner reviews this before drafting a lease — there is no credit '
-              'bureau check, so tell them what they need to know.',
+              context.tr('applicationIntro'),
               style: TextStyle(color: AppColors.textSecondary, fontSize: 12.5.sp),
             ),
             SizedBox(height: 20.h),
             Text(
-              'Monthly Income (\$)',
+              context.tr('monthlyIncome'),
               style: TextStyle(color: AppColors.textPrimary, fontSize: 14.sp, fontWeight: FontWeight.w600),
             ),
             SizedBox(height: 8.h),
@@ -222,7 +214,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
               inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))],
               style: TextStyle(fontSize: 15.sp, color: AppColors.textPrimary),
               decoration: InputDecoration(
-                hintText: 'e.g. 1200 (optional)',
+                hintText: context.tr('incomeHint'),
                 prefixIcon: Container(
                   padding: EdgeInsets.all(14.r),
                   child: Text('\$', style: TextStyle(fontSize: 16.sp, color: AppColors.primary, fontWeight: FontWeight.w700)),
@@ -232,7 +224,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
             ),
             SizedBox(height: 20.h),
             Text(
-              'Employment / Notes',
+              context.tr('employmentNotes'),
               style: TextStyle(color: AppColors.textPrimary, fontSize: 14.sp, fontWeight: FontWeight.w600),
             ),
             SizedBox(height: 8.h),
@@ -241,7 +233,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
               maxLines: 4,
               style: TextStyle(fontSize: 14.sp, color: AppColors.textPrimary),
               decoration: InputDecoration(
-                hintText: 'Employer, role, references — anything the owner should know',
+                hintText: context.tr('employmentHint'),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(12.r)),
               ),
             ),
@@ -255,7 +247,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
     return Container(
       padding: EdgeInsets.fromLTRB(20.w, 14.h, 20.w, MediaQuery.of(context).padding.bottom + 14.h),
       decoration: BoxDecoration(
-        color: AppColors.white,
+        color: AppColors.cardBg,
         boxShadow: [
           BoxShadow(
             color: AppColors.black.withValues(alpha: 0.05),
@@ -274,7 +266,7 @@ class _SubmitApplicationScreenState extends State<SubmitApplicationScreen> {
                   width: 22.w, height: 22.h,
                   child: const CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
                 )
-              : const Text('SUBMIT APPLICATION'),
+              : Text(context.tr('submitApplication')),
         ),
       ),
     );

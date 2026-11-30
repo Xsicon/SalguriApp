@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:salguri_core/salguri_core.dart';
 
-/// App-wide theme mode notifier.
-/// Access via [themeNotifier] singleton; listen in MaterialApp.
-final ValueNotifier<ThemeMode> themeNotifier = ValueNotifier(ThemeMode.light);
+/// The light, dark or same-as-phone choice, kept on this device. Loaded in
+/// main() before the app starts; MaterialApp listens to it.
+late final ThemePreference themeNotifier;

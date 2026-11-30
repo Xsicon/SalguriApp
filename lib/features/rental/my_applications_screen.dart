@@ -1,9 +1,12 @@
+import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/models/document_template.dart';
-import '../../services/api_service.dart';
+import '../../core/utils/error_text.dart';
+import '../../data/real_estate_repository.dart';
+import 'package:salguri/core/l10n/app_localizations.dart';
 
 /// Tenant's "My Applications" — every rental application this account has
 /// submitted, across every property/owner, with its current review status.
@@ -26,7 +29,7 @@ class _MyApplicationsScreenState extends State<MyApplicationsScreen> {
 
   Future<void> _load() async {
     try {
-      final applications = await ApiService.getMyApplications();
+      final applications = (await RealEstateRepository.instance.myApplications()).value;
       if (!mounted) return;
       setState(() {
         _applications = applications;
@@ -34,7 +37,7 @@ class _MyApplicationsScreenState extends State<MyApplicationsScreen> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = e.toString());
+      setState(() => _error = errorText(e));
     }
   }
 
@@ -42,27 +45,26 @@ class _MyApplicationsScreenState extends State<MyApplicationsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Withdraw application?'),
-        content: Text('This withdraws your application for ${application.propertyTitle}. '
-            'You can apply again later if it\'s still available.'),
+        title: Text(context.tr('withdrawQuestion')),
+        content: Text(context.tr('withdrawBody', {'title': application.propertyTitle})),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(context.tr('cancel'))),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
             style: FilledButton.styleFrom(backgroundColor: AppColors.error),
-            child: const Text('Withdraw'),
+            child: Text(context.tr('withdraw')),
           ),
         ],
       ),
     );
     if (confirmed != true) return;
     try {
-      await ApiService.withdrawApplication(application.id);
+      await RealEstateRepository.instance.withdraw(application.id);
       await _load();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not withdraw: $e')),
+        SnackBar(content: Text(errorText(e))),
       );
     }
   }
@@ -70,7 +72,7 @@ class _MyApplicationsScreenState extends State<MyApplicationsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Applications')),
+      appBar: AppBar(title: Text(context.tr('applicationsTitle'))),
       body: SafeArea(
         child: Builder(builder: (context) {
           final applications = _applications;
@@ -86,7 +88,7 @@ class _MyApplicationsScreenState extends State<MyApplicationsScreen> {
             );
           }
           if (applications!.isEmpty) {
-            return const Center(child: Text('No applications yet.'));
+            return Center(child: Text(context.tr('noApplicationsYet')));
           }
           return RefreshIndicator(
             onRefresh: _load,
@@ -111,22 +113,23 @@ class _ApplicationCard extends StatelessWidget {
   final VoidCallback onWithdraw;
   const _ApplicationCard({required this.application, required this.onWithdraw});
 
-  (String, Color) get _statusStyle => switch (application.status) {
-        'approved' => ('APPROVED', AppColors.success),
-        'on_hold' => ('ON HOLD', AppColors.textSecondary),
-        'incomplete' => ('INCOMPLETE', AppColors.error),
-        'withdrawn' => ('WITHDRAWN', AppColors.textMuted),
-        'closed' => ('PROPERTY TAKEN', AppColors.textMuted),
-        _ => ('UNDER REVIEW', AppColors.warning),
+  (String, Color) _statusStyle(BuildContext context) => switch (application.status) {
+        'approved' => (context.tr('appApproved'), AppColors.success),
+        'on_hold' => (context.tr('appOnHold'), AppColors.textSecondary),
+        'incomplete' => (context.tr('appIncomplete'), AppColors.error),
+        'withdrawn' => (context.tr('appWithdrawn'), AppColors.textMuted),
+        'closed' => (context.tr('appPropertyTaken'), AppColors.textMuted),
+        'rejected' => (context.tr('appNotAccepted'), AppColors.error),
+        _ => (context.tr('appUnderReview'), AppColors.warning),
       };
 
   @override
   Widget build(BuildContext context) {
-    final (label, color) = _statusStyle;
+    final (label, color) = _statusStyle(context);
     final canWithdraw = application.status == 'under_review' ||
         application.status == 'on_hold' ||
         application.status == 'approved';
-    final noteVisible = (application.status == 'incomplete' || application.status == 'on_hold') &&
+    final noteVisible = (application.status == 'incomplete' || application.status == 'on_hold' || application.status == 'rejected') &&
         (application.reviewerNotes ?? '').isNotEmpty;
 
     return Container(
@@ -160,7 +163,7 @@ class _ApplicationCard extends StatelessWidget {
           ),
           SizedBox(height: 4.h),
           Text(
-            'Submitted ${_formatDate(application.submittedAt)}',
+            context.tr('submittedOn', {'date': _formatDate(application.submittedAt)}),
             style: TextStyle(fontSize: 12.sp, color: AppColors.textMuted),
           ),
           if (noteVisible) ...[
@@ -170,7 +173,7 @@ class _ApplicationCard extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12.sp,
                 fontWeight: FontWeight.w600,
-                color: application.status == 'incomplete' ? AppColors.error : AppColors.textSecondary,
+                color: application.status == 'incomplete' || application.status == 'rejected' ? AppColors.error : AppColors.textSecondary,
               ),
             ),
           ],
@@ -185,7 +188,7 @@ class _ApplicationCard extends StatelessWidget {
                   side: BorderSide(color: AppColors.error),
                   shape: const StadiumBorder(),
                 ),
-                child: const Text('Withdraw Application'),
+                child: Text(context.tr('withdrawApplication')),
               ),
             ),
           ],
@@ -195,10 +198,6 @@ class _ApplicationCard extends StatelessWidget {
   }
 
   String _formatDate(DateTime d) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-    return '${months[d.month - 1]} ${d.day}, ${d.year}';
+    return DateFormat.yMMMd().format(d);
   }
 }

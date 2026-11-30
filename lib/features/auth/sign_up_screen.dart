@@ -1,11 +1,15 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
-import '../../services/supabase_service.dart';
-import '../profile/terms_of_service_screen.dart';
+import 'package:salguri_core/salguri_core.dart';
+
+import '../../core/utils/error_text.dart';
+import '../../core/utils/validators.dart';
 import 'login_screen.dart';
+import 'sign_in_flow.dart';
 
 class SignUpScreen extends StatefulWidget {
   const SignUpScreen({super.key});
@@ -38,11 +42,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
   Future<void> _onCreateAccount() async {
     if (!_formKey.currentState!.validate()) return;
     if (!_agreedToTerms) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(AppLocalizations.of(context).tr('agreeRequired')),
-        ),
-      );
+      SalguriToast.warning(context, AppLocalizations.of(context).tr('agreeRequired'));
       return;
     }
 
@@ -52,23 +52,15 @@ class _SignUpScreenState extends State<SignUpScreen> {
 
     setState(() => _isLoading = true);
     try {
-      await SupabaseService.signUp(
-        email: email,
-        password: password,
-        fullName: fullName.isNotEmpty ? fullName : null,
-      );
+      await Salguri.instance.auth.signUp(email: email, password: password, fullName: fullName);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppLocalizations.of(context).tr('accountCreated'))),
-      );
+      SalguriToast.success(context, AppLocalizations.of(context).tr('accountCreated'));
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        MaterialPageRoute(builder: (_) => VerifyEmailScreen(email: email, password: password)),
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString())),
-      );
+      SalguriToast.error(context, errorText(e));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -112,7 +104,14 @@ class _SignUpScreenState extends State<SignUpScreen> {
       child: Row(
         children: [
           IconButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: () {
+              final navigator = Navigator.of(context);
+              if (navigator.canPop()) {
+                navigator.pop();
+              } else {
+                navigator.pushReplacement(MaterialPageRoute(builder: (_) => const LoginScreen()));
+              }
+            },
             icon: Icon(Icons.arrow_back, color: cs.onSurface),
             iconSize: 24.r,
           ),
@@ -122,13 +121,12 @@ class _SignUpScreenState extends State<SignUpScreen> {
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: cs.onSurface,
-                fontSize: 18.sp,
+                fontSize: 17.sp,
                 fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
               ),
             ),
           ),
-          SizedBox(width: 48.w),
+          LanguageButton(color: cs.onSurface),
         ],
       ),
     );
@@ -171,13 +169,15 @@ class _SignUpScreenState extends State<SignUpScreen> {
   Widget _buildForm() {
     return Form(
       key: _formKey,
+      // Each field is checked as soon as it has been touched, not only on submit.
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       child: Padding(
         padding: EdgeInsets.symmetric(horizontal: 24.w, vertical: 16.h),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _FieldLabel(text: AppLocalizations.of(context).tr('fullName')),
-            SizedBox(height: 8.h),
+            _FieldLabel(text: AppLocalizations.of(context).tr('fullName'), required: true),
+            SizedBox(height: 6.h),
             _buildTextField(
               controller: _nameController,
               hint: AppLocalizations.of(context).tr('fullNameHint'),
@@ -186,46 +186,46 @@ class _SignUpScreenState extends State<SignUpScreen> {
               validator: (v) =>
                   (v == null || v.trim().isEmpty) ? AppLocalizations.of(context).tr('nameRequired') : null,
             ),
-            SizedBox(height: 20.h),
-            _FieldLabel(text: AppLocalizations.of(context).tr('emailAddress')),
-            SizedBox(height: 8.h),
+            SizedBox(height: 14.h),
+            _FieldLabel(text: AppLocalizations.of(context).tr('emailAddress'), required: true),
+            SizedBox(height: 6.h),
             _buildTextField(
               controller: _emailController,
               hint: AppLocalizations.of(context).tr('emailHint'),
               keyboardType: TextInputType.emailAddress,
               validator: (v) {
                 if (v == null || v.trim().isEmpty) return AppLocalizations.of(context).tr('emailRequired');
-                if (!v.contains('@')) return AppLocalizations.of(context).tr('emailInvalid');
+                if (!FieldChecks.isEmail(v)) return AppLocalizations.of(context).tr('emailInvalid');
                 return null;
               },
             ),
-            SizedBox(height: 20.h),
-            _FieldLabel(text: AppLocalizations.of(context).tr('password')),
-            SizedBox(height: 8.h),
+            SizedBox(height: 14.h),
+            _FieldLabel(text: AppLocalizations.of(context).tr('password'), required: true),
+            SizedBox(height: 6.h),
             _buildPasswordField(
               controller: _passwordController,
               obscure: _obscurePassword,
               onToggle: () => setState(() => _obscurePassword = !_obscurePassword),
               validator: (v) {
-                if (v == null || v.length < 6) return AppLocalizations.of(context).tr('passwordMinLength');
-                return null;
+                return isStrongPassword(v) ? null : AppLocalizations.of(context).tr('passwordMinLength');
               },
             ),
-            SizedBox(height: 20.h),
-            _FieldLabel(text: AppLocalizations.of(context).tr('confirmPassword')),
-            SizedBox(height: 8.h),
+            SizedBox(height: 14.h),
+            _FieldLabel(text: AppLocalizations.of(context).tr('confirmPassword'), required: true),
+            SizedBox(height: 6.h),
             _buildPasswordField(
               controller: _confirmPasswordController,
               obscure: _obscureConfirmPassword,
               onToggle: () => setState(() => _obscureConfirmPassword = !_obscureConfirmPassword),
               validator: (v) {
+                if (v == null || v.isEmpty) return AppLocalizations.of(context).tr('confirmPasswordRequired');
                 if (v != _passwordController.text) return AppLocalizations.of(context).tr('passwordsNoMatch');
                 return null;
               },
             ),
-            SizedBox(height: 24.h),
+            SizedBox(height: 18.h),
             _buildTermsCheckbox(),
-            SizedBox(height: 24.h),
+            SizedBox(height: 20.h),
             _buildCreateAccountButton(),
           ],
         ),
@@ -248,7 +248,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
       keyboardType: keyboardType,
       textCapitalization: textCapitalization,
       validator: validator,
-      style: TextStyle(fontSize: 16.sp, color: cs.onSurface),
+      style: TextStyle(fontSize: 14.sp, color: cs.onSurface),
       decoration: _inputDecoration(hint),
     );
   }
@@ -264,7 +264,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
       controller: controller,
       obscureText: obscure,
       validator: validator,
-      style: TextStyle(fontSize: 16.sp, color: cs.onSurface),
+      style: TextStyle(fontSize: 14.sp, color: cs.onSurface),
       decoration: _inputDecoration('').copyWith(
         hintText: '\u2022' * 8,
         suffixIcon: GestureDetector(
@@ -274,11 +274,11 @@ class _SignUpScreenState extends State<SignUpScreen> {
             child: Icon(
               obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
               color: cs.outline,
-              size: 22.r,
+              size: 20.r,
             ),
           ),
         ),
-        suffixIconConstraints: BoxConstraints(minWidth: 40.w, minHeight: 40.h),
+        suffixIconConstraints: BoxConstraints(minWidth: 36.w, minHeight: 32.h),
       ),
     );
   }
@@ -313,21 +313,13 @@ class _SignUpScreenState extends State<SignUpScreen> {
                   TextSpan(
                     text: AppLocalizations.of(context).tr('termsOfService'),
                     style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w600),
-                    recognizer: TapGestureRecognizer()..onTap = () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const TermsOfServiceScreen()),
-                      );
-                    },
+                    recognizer: TapGestureRecognizer()..onTap = WebsitePages.terms,
                   ),
-                  const TextSpan(text: ' and '),
+                  TextSpan(text: AppLocalizations.of(context).tr('andWord')),
                   TextSpan(
                     text: AppLocalizations.of(context).tr('privacyPolicy'),
                     style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w600),
-                    recognizer: TapGestureRecognizer()..onTap = () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const TermsOfServiceScreen()),
-                      );
-                    },
+                    recognizer: TapGestureRecognizer()..onTap = WebsitePages.privacy,
                   ),
                   const TextSpan(text: '.'),
                 ],
@@ -344,7 +336,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
   Widget _buildCreateAccountButton() {
     return SizedBox(
       width: double.infinity,
-      height: 56.h,
+      height: 52.h,
       child: ElevatedButton(
         onPressed: _isLoading ? null : _onCreateAccount,
         style: ElevatedButton.styleFrom(
@@ -354,7 +346,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12.r)),
           elevation: 4,
           shadowColor: AppColors.primary.withValues(alpha: 0.3),
-          textStyle: TextStyle(fontSize: 16.sp, fontWeight: FontWeight.w700, letterSpacing: 1),
+          textStyle: GoogleFonts.poppins(fontSize: 16.sp, fontWeight: FontWeight.w700),
         ),
         child: _isLoading
             ? SizedBox(
@@ -384,9 +376,13 @@ class _SignUpScreenState extends State<SignUpScreen> {
                 style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w700),
                 recognizer: TapGestureRecognizer()
                   ..onTap = () {
-                    Navigator.of(context).pushReplacement(
-                      MaterialPageRoute(builder: (_) => const LoginScreen()),
-                    );
+                    // Back to Login when it is underneath (it usually is).
+                    final navigator = Navigator.of(context);
+                    if (navigator.canPop()) {
+                      navigator.pop();
+                    } else {
+                      navigator.pushReplacement(MaterialPageRoute(builder: (_) => const LoginScreen()));
+                    }
                   },
               ),
             ],
@@ -402,10 +398,11 @@ class _SignUpScreenState extends State<SignUpScreen> {
     final cs = Theme.of(context).colorScheme;
     return InputDecoration(
       hintText: hint,
-      hintStyle: TextStyle(color: cs.outline, fontSize: 16.sp, fontWeight: FontWeight.w400),
+      hintStyle: TextStyle(color: cs.outline, fontSize: 14.sp, fontWeight: FontWeight.w400),
       filled: true,
       fillColor: cs.surface,
-      contentPadding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 16.h),
+      isDense: true,
+      contentPadding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 11.h),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12.r),
         borderSide: BorderSide(color: cs.outlineVariant),
@@ -434,17 +431,17 @@ class _SignUpScreenState extends State<SignUpScreen> {
 
 class _FieldLabel extends StatelessWidget {
   final String text;
-  const _FieldLabel({required this.text});
+  final bool required;
+  const _FieldLabel({required this.text, this.required = false});
 
   @override
-  Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: TextStyle(
-        color: Theme.of(context).colorScheme.onSurface,
-        fontSize: 14.sp,
-        fontWeight: FontWeight.w600,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => FieldLabel(
+        text,
+        required: required,
+        style: TextStyle(
+          color: Theme.of(context).colorScheme.onSurface,
+          fontSize: 12.5.sp,
+          fontWeight: FontWeight.w600,
+        ),
+      );
 }

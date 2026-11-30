@@ -9,7 +9,8 @@ class ServiceBookingConfirmationScreen extends StatelessWidget {
   final String propertySubtitle;
   final List<String> serviceNames;
   final List<String> scheduledTimes;
-  final double totalAmount;
+  /// The catalogue's guide price; the provider confirms the real one by quote.
+  final double guidePrice;
   final String serviceRequestId;
 
   const ServiceBookingConfirmationScreen({
@@ -19,7 +20,7 @@ class ServiceBookingConfirmationScreen extends StatelessWidget {
     required this.propertySubtitle,
     required this.serviceNames,
     required this.scheduledTimes,
-    required this.totalAmount,
+    required this.guidePrice,
     required this.serviceRequestId,
   });
 
@@ -173,13 +174,20 @@ class ServiceBookingConfirmationScreen extends StatelessWidget {
               icon: Icons.schedule_rounded,
             );
           }),
-          Divider(height: 28.h),
-          _summaryRow(
-            cs,
-            l.tr('estimatedTotal'),
-            '\$${totalAmount.toStringAsFixed(2)}',
-            valueColor: AppColors.primary,
-            isEmphasized: true,
+          if (guidePrice > 0) ...[
+            Divider(height: 28.h),
+            _summaryRow(
+              cs,
+              l.tr('svcGuidePrice'),
+              '\$${guidePrice.toStringAsFixed(2)}',
+              valueColor: AppColors.primary,
+              isEmphasized: true,
+            ),
+          ],
+          SizedBox(height: 8.h),
+          Text(
+            l.tr('svcPriceByQuote'),
+            style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.sp, height: 1.4),
           ),
         ],
       ),

@@ -1,5 +1,12 @@
-import 'dart:io';
+import '../offers/my_offers_screen.dart';
+import '../rental/my_viewings_screen.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../../data/account_repository.dart';
+import '../invoices/my_invoices_screen.dart';
+import '../property/my_properties_screen.dart';
+import '../../core/utils/error_text.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -9,15 +16,20 @@ import '../../core/constants/app_strings.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/l10n/locale_notifier.dart';
 import '../../core/theme/theme_notifier.dart';
-import '../../services/supabase_service.dart';
+import 'package:salguri_core/salguri_core.dart';
+
 import '../auth/login_screen.dart';
 // import '../property/my_properties_screen.dart'; // Disabled – landlord feature
 import '../explore/saved_items_screen.dart';
 import 'edit_profile_screen.dart';
-import 'billing_subscription_screen.dart';
-import 'help_center_screen.dart';
+import 'delete_account_section.dart';
+import 'my_warnings_screen.dart';
+import 'my_payments_screen.dart';
+import 'devices_screen.dart';
+import '../support/support_entry.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'order_history_screen.dart';
-import 'terms_of_service_screen.dart';
+import '../../core/widgets/shell_texts.dart';
 
 class ProfileTab extends StatefulWidget {
   const ProfileTab({super.key});
@@ -42,16 +54,11 @@ class _ProfileTabState extends State<ProfileTab> {
     super.initState();
     _loadNotificationPref();
     _loadLanguagePref();
-    _avatarUrl =
-        SupabaseService.currentUser?.userMetadata?['avatar_url'] as String?;
+    _avatarUrl = AccountRepository.instance.me?.avatarUrl;
   }
 
   Future<void> _loadLanguagePref() async {
-    final prefs = await SharedPreferences.getInstance();
-    final lang = prefs.getString('app_language');
-    if (lang != null && mounted) {
-      setState(() => _selectedLanguage = lang);
-    }
+    if (mounted) setState(() => _selectedLanguage = appLanguageName);
   }
 
   void _showLanguagePicker() {
@@ -100,12 +107,8 @@ class _ProfileTabState extends State<ProfileTab> {
                     ? const Icon(Icons.check_circle, color: AppColors.primary)
                     : null,
                 onTap: () async {
-                  final prefs = await SharedPreferences.getInstance();
-                  await prefs.setString('app_language', lang);
-                  localeNotifier.value = lang == 'Somali'
-                      ? const Locale('so')
-                      : const Locale('en');
-                  if (!mounted) return;
+                  await setAppLanguage(lang == 'Somali' ? 'so' : 'en');
+                  if (!mounted || !ctx.mounted) return;
                   setState(() => _selectedLanguage = lang);
                   Navigator.of(ctx).pop();
                 },
@@ -118,10 +121,34 @@ class _ProfileTabState extends State<ProfileTab> {
     );
   }
 
+  /// Asks first: a new photo from the camera, or one from the phone.
   Future<void> _pickAndUploadAvatar() async {
+    final l = AppLocalizations.of(context);
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: Text(l.tr('takePhoto')),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: Text(l.tr('chooseFromGallery')),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) return;
     final picker = ImagePicker();
     final picked = await picker.pickImage(
-      source: ImageSource.gallery,
+      source: source,
       maxWidth: 512,
       maxHeight: 512,
       imageQuality: 80,
@@ -129,31 +156,21 @@ class _ProfileTabState extends State<ProfileTab> {
     if (picked == null) return;
 
     setState(() => _uploadingAvatar = true);
-    debugPrint('=== AVATAR UPLOAD START ===');
-    debugPrint('Picked file path: ${picked.path}');
-    final file = File(picked.path);
-    debugPrint('File exists: ${file.existsSync()}');
-    debugPrint('File size: ${file.lengthSync()} bytes');
     try {
-      final url = await SupabaseService.uploadProfileAvatar(file);
-      debugPrint('=== AVATAR UPLOAD SUCCESS ===');
-      debugPrint('Public URL: $url');
+      final bytes = await picked.readAsBytes();
+      final ext = picked.name.contains('.') ? picked.name.split('.').last.toLowerCase() : 'jpg';
+      // Uploaded and saved now, or kept on this phone until back online.
+      await AccountRepository.instance.update(photo: bytes, photoExtension: ext);
       if (!mounted) return;
       setState(() {
-        _avatarUrl = url;
+        _avatarUrl = AccountRepository.instance.me?.avatarUrl;
         _uploadingAvatar = false;
       });
-    } catch (e, st) {
-      debugPrint('=== AVATAR UPLOAD ERROR ===');
-      debugPrint('Error: $e');
-      debugPrint('Stack: $st');
+    } catch (e) {
       if (!mounted) return;
       setState(() => _uploadingAvatar = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to upload photo: $e'),
-          backgroundColor: const Color(0xFFEF4444),
-        ),
+        SnackBar(content: Text(errorText(e)), backgroundColor: const Color(0xFFEF4444)),
       );
     }
   }
@@ -194,16 +211,15 @@ class _ProfileTabState extends State<ProfileTab> {
   }
 
   String get _userName {
-    final meta = SupabaseService.currentUser?.userMetadata;
-    return (meta?['full_name'] as String?) ?? 'User';
+    final n = AccountRepository.instance.me?.fullName?.trim();
+    return n == null || n.isEmpty ? context.tr('user') : n;
   }
 
   String get _userEmail {
-    final meta = SupabaseService.currentUser?.userMetadata;
-    final email = (meta?['email'] as String?) ??
-        SupabaseService.currentUser?.email;
+    final me = AccountRepository.instance.me;
+    final email = me?.email;
     if (email != null && email.isNotEmpty) return email;
-    return SupabaseService.currentUser?.phone ?? '';
+    return me?.phone ?? '';
   }
 
   String get _userInitials {
@@ -215,7 +231,8 @@ class _ProfileTabState extends State<ProfileTab> {
   }
 
   Future<void> _onSignOut() async {
-    await SupabaseService.signOut();
+    if (!await confirmSignOut(context, shellTexts(context))) return;
+    await Salguri.instance.auth.signOut();
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LoginScreen()),
@@ -277,14 +294,14 @@ class _ProfileTabState extends State<ProfileTab> {
                   height: 100.h,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: const Color(0xFFFEF3C7),
+                    color: AppColors.accentSoft,
                     border: Border.all(
                       color: AppColors.primary.withValues(alpha: 0.1),
                       width: 4,
                     ),
                     image: _avatarUrl != null
                         ? DecorationImage(
-                            image: NetworkImage(_avatarUrl!),
+                            image: CachedNetworkImageProvider(_avatarUrl!),
                             fit: BoxFit.cover,
                           )
                         : null,
@@ -357,31 +374,6 @@ class _ProfileTabState extends State<ProfileTab> {
               fontWeight: FontWeight.w400,
             ),
           ),
-          SizedBox(height: 12.h),
-          // PRO MEMBER badge
-          Container(
-            padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 6.h),
-            decoration: BoxDecoration(
-              color: AppColors.primary.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(20.r),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.verified, color: AppColors.primary, size: 16.r),
-                SizedBox(width: 6.w),
-                Text(
-                  l.tr('proMember'),
-                  style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 12.sp,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
         ],
       ),
     );
@@ -409,13 +401,60 @@ class _ProfileTabState extends State<ProfileTab> {
         _buildDivider(),
         _buildNavRow(
           icon: Icons.credit_card_outlined,
-          label: l.tr('billingSubscription'),
+          label: l.tr('paymentsReceipts'),
           onTap: () {
             Navigator.of(context).push(
               MaterialPageRoute(
-                  builder: (_) => const BillingSubscriptionScreen()),
+                  builder: (_) => const MyPaymentsScreen()),
             );
           },
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.request_quote_outlined,
+          label: l.tr('myInvoices'),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MyInvoicesScreen())),
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.event_available_outlined,
+          label: l.tr('vwTitle'),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MyViewingsScreen())),
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.local_offer_outlined,
+          label: l.tr('myOffers'),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MyOffersScreen())),
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.devices_outlined,
+          label: l.tr('devicesTitle'),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DevicesScreen())),
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.report_gmailerrorred_outlined,
+          label: l.tr('myWarnings'),
+          trailing: WarningBadge(
+            warning: Salguri.instance.account?.warning,
+            compact: true,
+            label: l.tr('warningLabel'),
+          ),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MyWarningsScreen())),
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.pause_circle_outline,
+          label: l.tr('deactivateAccount'),
+          onTap: () => confirmDeactivateAccount(context),
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.delete_outline,
+          label: l.tr('deleteAccountRow'),
+          onTap: () => confirmDeleteAccount(context),
         ),
       ],
     );
@@ -423,8 +462,37 @@ class _ProfileTabState extends State<ProfileTab> {
 
   // ---------- Preferences ----------
 
+  static String _themeKey(ThemeMode mode) => switch (mode) {
+        ThemeMode.light => 'themeLight',
+        ThemeMode.dark => 'themeDark',
+        ThemeMode.system => 'themeSystem',
+      };
+
+  /// Same as the phone, light or dark; kept on this device.
+  Future<void> _chooseTheme() async {
+    final l = AppLocalizations.of(context);
+    final chosen = await showDialog<ThemeMode>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(l.tr('themeTitle')),
+        children: [
+          for (final mode in [ThemeMode.system, ThemeMode.light, ThemeMode.dark])
+            ListTile(
+              leading: Icon(mode == themeNotifier.value ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  color: AppColors.primary),
+              title: Text(l.tr(_themeKey(mode))),
+              onTap: () => Navigator.pop(ctx, mode),
+            ),
+        ],
+      ),
+    );
+    if (chosen != null) {
+      await themeNotifier.set(chosen);
+      if (mounted) setState(() {});
+    }
+  }
+
   Widget _buildPreferencesSection() {
-    final isDark = themeNotifier.value == ThemeMode.dark;
     final l = AppLocalizations.of(context);
     return _buildSection(
       title: l.tr('preferences'),
@@ -436,13 +504,14 @@ class _ProfileTabState extends State<ProfileTab> {
           onChanged: _toggleNotifications,
         ),
         _buildDivider(),
-        _buildToggleRow(
+        _buildNavRow(
           icon: Icons.dark_mode_outlined,
-          label: l.tr('darkMode'),
-          value: isDark,
-          onChanged: (v) {
-            themeNotifier.value = v ? ThemeMode.dark : ThemeMode.light;
-          },
+          label: l.tr('themeTitle'),
+          trailing: Text(
+            l.tr(_themeKey(themeNotifier.value)),
+            style: TextStyle(fontSize: 13.sp, color: AppColors.textSecondary),
+          ),
+          onTap: _chooseTheme,
         ),
         _buildDivider(),
         _buildNavRow(
@@ -469,17 +538,16 @@ class _ProfileTabState extends State<ProfileTab> {
     return _buildSection(
       title: l.tr('activity'),
       children: [
-        // My Properties disabled – landlord feature (kept for business app)
-        // _buildNavRow(
-        //   icon: Icons.home_work_outlined,
-        //   label: 'My Properties',
-        //   onTap: () {
-        //     Navigator.of(context).push(
-        //       MaterialPageRoute(builder: (_) => const MyPropertiesScreen()),
-        //     );
-        //   },
-        // ),
-        // _buildDivider(),
+        _buildNavRow(
+          icon: Icons.home_work_outlined,
+          label: l.tr('myProperties'),
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const MyPropertiesScreen()),
+            );
+          },
+        ),
+        _buildDivider(),
         _buildNavRow(
           icon: Icons.history,
           label: l.tr('orderHistory'),
@@ -512,26 +580,63 @@ class _ProfileTabState extends State<ProfileTab> {
       title: l.tr('supportSection'),
       children: [
         _buildNavRow(
-          icon: Icons.help_outline,
+          icon: Icons.support_agent_outlined,
           label: l.tr('helpCenter'),
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const HelpCenterScreen()),
-            );
-          },
+          onTap: () => openSupportCenter(context),
         ),
         _buildDivider(),
         _buildNavRow(
           icon: Icons.description_outlined,
-          label: l.tr('termsOfService'),
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                  builder: (_) => const TermsOfServiceScreen()),
-            );
-          },
+          label: l.tr('termsAndConditions'),
+          onTap: WebsitePages.terms,
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.privacy_tip_outlined,
+          label: l.tr('privacyPolicy'),
+          onTap: WebsitePages.privacy,
+        ),
+        _buildDivider(),
+        _buildNavRow(
+          icon: Icons.info_outline,
+          label: l.tr('appInfo'),
+          onTap: _showAppInfo,
         ),
       ],
+    );
+  }
+
+  /// The app's name, version and build, with a link to the website.
+  Future<void> _showAppInfo() async {
+    final l = AppLocalizations.of(context);
+    final info = await PackageInfo.fromPlatform();
+    if (!mounted) return;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(20.w, 0, 20.w, 16.h),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16.r),
+                child: Image.asset('assets/images/icon.png', width: 64.r, height: 64.r),
+              ),
+              SizedBox(height: 10.h),
+              Text('Salguri', style: TextStyle(fontSize: 18.sp, fontWeight: FontWeight.w800)),
+              SizedBox(height: 4.h),
+              Text(l.tr('appVersionBuild', {'version': info.version, 'build': info.buildNumber}),
+                  style: TextStyle(fontSize: 13.sp, color: Theme.of(ctx).colorScheme.outline)),
+              SizedBox(height: 14.h),
+              ListTile(leading: const Icon(Icons.public), title: const Text('salguri.com'), onTap: () => WebsitePages.open('/')),
+              SizedBox(height: 6.h),
+              Text(l.tr('appCopyright', {'year': DateTime.now().year}), style: TextStyle(fontSize: 11.sp, color: Theme.of(ctx).colorScheme.outline)),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -540,7 +645,9 @@ class _ProfileTabState extends State<ProfileTab> {
   Widget _buildLogOutButton() {
     final cs = Theme.of(context).colorScheme;
     final l = AppLocalizations.of(context);
-    return Padding(
+    return Column(
+      children: [
+        Padding(
       padding: EdgeInsets.symmetric(horizontal: 16.w),
       child: SizedBox(
         width: double.infinity,
@@ -556,13 +663,15 @@ class _ProfileTabState extends State<ProfileTab> {
               borderRadius: BorderRadius.circular(12.r),
             ),
             padding: EdgeInsets.symmetric(vertical: 16.h),
-            textStyle: TextStyle(
+            textStyle: GoogleFonts.poppins(
               fontSize: 15.sp,
               fontWeight: FontWeight.w700,
             ),
           ),
         ),
       ),
+        ),
+      ],
     );
   }
 

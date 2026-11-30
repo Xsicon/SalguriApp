@@ -18,6 +18,40 @@ class ServiceRequest {
   final String? assignedAgentAvatarUrl;
   final DateTime createdAt;
 
+  /// The rental it's a repair for, if any (it goes to the property manager).
+  final String? leaseId;
+
+  /// The technician the provider sent, once there is one.
+  final String? technicianName;
+
+  /// The server's status as it is: searching, with_manager, accepted,
+  /// in_progress, completed, cancelled or unmatched.
+  final String rawStatus;
+
+  /// Where the work stands once taken: assigned, en_route, arrived,
+  /// in_progress, parts_needed, on_hold, completed.
+  final String? jobStatus;
+
+  /// The technician's last note (which parts, why it's on hold).
+  final String? statusNote;
+
+  /// A rental repair the property manager's own staff do.
+  final bool inHouse;
+
+  /// customer, business or manager.
+  final String? cancelledBy;
+
+  /// Nobody took it: the customer can look again.
+  bool get isUnmatched => rawStatus == 'unmatched';
+
+  /// The customer may still cancel: until the work itself starts.
+  bool get canCancel =>
+      const {'searching', 'with_manager', 'accepted'}.contains(rawStatus) &&
+      !const {'in_progress', 'parts_needed', 'on_hold', 'completed'}.contains(jobStatus);
+
+  /// The customer pays the provider directly (not a rental repair, which the manager pays).
+  bool get customerPays => leaseId == null && !inHouse;
+
   String get shortNumber {
     final digits = requestNumber.replaceAll(RegExp(r'[^0-9]'), '');
     if (digits.length >= 4) return 'SR-${digits.substring(0, 4)}';
@@ -68,6 +102,13 @@ class ServiceRequest {
       assignedAgentPhone: assignedAgentPhone,
       assignedAgentAvatarUrl: assignedAgentAvatarUrl,
       createdAt: createdAt,
+      leaseId: leaseId,
+      technicianName: technicianName,
+      rawStatus: rawStatus,
+      jobStatus: jobStatus,
+      statusNote: statusNote,
+      inHouse: inHouse,
+      cancelledBy: cancelledBy,
     );
   }
 
@@ -90,7 +131,64 @@ class ServiceRequest {
     this.assignedAgentPhone,
     this.assignedAgentAvatarUrl,
     required this.createdAt,
+    this.leaseId,
+    this.technicianName,
+    this.rawStatus = 'searching',
+    this.jobStatus,
+    this.statusNote,
+    this.inHouse = false,
+    this.cancelledBy,
   });
+
+  /// The step the tracking screen shows: pending (finding a provider, or
+  /// with the property manager), assigned, in_progress (on the way),
+  /// arrived (at work), completed or cancelled.
+  static String trackingStatus(Map<String, dynamic> j) => switch (j['status'] as String? ?? 'searching') {
+        'completed' => 'completed',
+        'cancelled' => 'cancelled',
+        'accepted' || 'in_progress' => switch (j['job_status'] as String?) {
+            'en_route' => 'in_progress',
+            'arrived' || 'in_progress' || 'parts_needed' || 'on_hold' => 'arrived',
+            _ => 'assigned',
+          },
+        _ => 'pending',
+      };
+
+  /// From `/me/service-requests`.
+  factory ServiceRequest.fromApi(Map<String, dynamic> j) {
+    final eta = DateTime.tryParse(j['eta_at'] as String? ?? '')?.toLocal();
+    final preferred = DateTime.tryParse(j['preferred_at'] as String? ?? '')?.toLocal();
+    final minutes = eta?.difference(DateTime.now()).inMinutes;
+    return ServiceRequest(
+      id: j['id'] as String,
+      userId: '',
+      requestNumber: j['id'] as String,
+      category: j['category_id'] as String? ?? '',
+      categoryName: j['category_name'] as String? ?? j['item_name'] as String?,
+      status: trackingStatus(j),
+      statusMessage: switch (j['status']) {
+        'unmatched' => 'unmatched',
+        'with_manager' => 'with_manager',
+        'cancelled' => j['cancel_reason'] as String? ?? '',
+        _ => j['job_status'] as String? ?? '',
+      },
+      etaMinutes: minutes == null || minutes < 0 ? null : minutes,
+      description: j['title'] as String? ?? j['description'] as String?,
+      scheduledTime: preferred?.toIso8601String(),
+      assignedAgentId: j['provider_id'] as String?,
+      assignedAgentUserId: j['provider_id'] as String?,
+      assignedAgentName: j['provider_name'] as String? ?? j['manager_name'] as String?,
+      assignedAgentPhone: j['provider_phone'] as String?,
+      createdAt: DateTime.tryParse(j['created_at'] as String? ?? '')?.toLocal() ?? DateTime.now(),
+      leaseId: j['lease_id'] as String?,
+      technicianName: j['technician_name'] as String?,
+      rawStatus: j['status'] as String? ?? 'searching',
+      jobStatus: j['job_status'] as String?,
+      statusNote: j['status_note'] as String?,
+      inHouse: j['in_house'] as bool? ?? false,
+      cancelledBy: j['cancelled_by'] as String?,
+    );
+  }
 
   factory ServiceRequest.fromJson(Map<String, dynamic> json) {
     return ServiceRequest(

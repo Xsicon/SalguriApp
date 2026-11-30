@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/models/rental.dart';
 import '../../core/models/service_category.dart';
 import '../../core/models/service_item.dart';
-import '../../services/api_service.dart';
+import '../../data/services_repository.dart';
 import 'service_checkout_screen.dart';
 
 // ---------------------------------------------------------------------------
@@ -37,20 +38,17 @@ extension _UrgencyExt on _Urgency {
     }
   }
 
-  double get surcharge {
+  /// When the customer wants it done. Salguri adds no charge for urgency;
+  /// any price is the provider's, agreed by quote.
+  String hint(AppLocalizations l) {
     switch (this) {
       case _Urgency.emergency:
-        return 50;
+        return l.tr('urgencyHintEmergency');
       case _Urgency.urgent:
-        return 25;
+        return l.tr('urgencyHintUrgent');
       case _Urgency.standard:
-        return 0;
+        return l.tr('urgencyHintStandard');
     }
-  }
-
-  String get surchargeLabel {
-    final s = surcharge;
-    return s > 0 ? '+\$${s.toStringAsFixed(0)}' : '\$0';
   }
 }
 
@@ -61,7 +59,10 @@ extension _UrgencyExt on _Urgency {
 class ServiceRequestScreen extends StatefulWidget {
   final Rental? rental;
 
-  const ServiceRequestScreen({super.key, this.rental});
+  /// Opens on this category (a tile on the home page), else the first.
+  final String? initialCategoryId;
+
+  const ServiceRequestScreen({super.key, this.rental, this.initialCategoryId});
 
   @override
   State<ServiceRequestScreen> createState() => _ServiceRequestScreenState();
@@ -70,10 +71,11 @@ class ServiceRequestScreen extends StatefulWidget {
 class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
   final Set<String> _selectedItemIds = {};
   String? _activeCategoryId;
-  _Urgency _urgency = _Urgency.urgent;
+  _Urgency _urgency = _Urgency.standard;
   final TextEditingController _descController = TextEditingController();
 
-  static const double _serviceFee = 100.0;
+  /// Salguri takes no fee on services.
+  static const double _serviceFee = 0;
 
   List<ServiceCategory> _categories = [];
   final Map<String, List<ServiceItem>> _itemsByCategoryId = {};
@@ -108,7 +110,8 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
 
   double get _itemsTotal => _selectedItems.fold(0.0, (sum, i) => sum + i.price);
 
-  double get _total => _itemsTotal + _urgency.surcharge + _serviceFee;
+  /// Guide prices only: the provider confirms the price by quote.
+  double get _total => _itemsTotal + _serviceFee;
 
   @override
   void initState() {
@@ -118,18 +121,18 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
 
   Future<void> _loadCategories() async {
     try {
-      final categories = await ApiService.getServiceCategories();
+      final categories = await ServicesRepository.instance.categories();
       if (!mounted) return;
       setState(() {
         _categories = categories;
         if (categories.isNotEmpty) {
-          final firstCategoryId = categories.first.id;
-          _activeCategoryId = firstCategoryId;
+          final wanted = widget.initialCategoryId;
+          _activeCategoryId = categories.any((c) => c.id == wanted) ? wanted : categories.first.id;
         }
         _isLoadingCategories = false;
       });
-      if (_categories.isNotEmpty) {
-        _loadItems(_categories[0].id);
+      if (_activeCategoryId case final id?) {
+        _loadItems(id);
       }
     } catch (e) {
       if (!mounted) return;
@@ -146,7 +149,7 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
 
     setState(() => _loadingCategoryIds.add(categoryId));
     try {
-      final items = await ApiService.getServiceItems(categoryId);
+      final items = await ServicesRepository.instance.items(categoryId);
       if (!mounted) return;
       setState(() {
         _itemsByCategoryId[categoryId] = items;
@@ -277,14 +280,18 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
   Widget _buildSelectedProperty(ColorScheme cs) {
     final l = AppLocalizations.of(context);
     final rental = widget.rental;
+    // No fabricated address here — a customer with no active rental on file
+    // must see that plainly, not a real-looking placeholder address that's
+    // indistinguishable from actual data (and would otherwise get carried
+    // straight into checkout as if it meant something).
     final address = rental != null
         ? '${rental.address}, ${rental.location.split(',').first.trim()}'
-        : '123 Peace Street, Hodan';
+        : context.tr('No property on file');
     final subtitle = rental != null
         ? rental.location.contains(',')
               ? '${rental.location.split(',').last.trim()}, Somalia'
               : rental.location
-        : 'Mogadishu, Somalia';
+        : context.tr('Contact your property manager to link a lease');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -378,7 +385,7 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
         ),
         SizedBox(height: 14.h),
         SizedBox(
-          height: 90.h,
+          height: MediaQuery.textScalerOf(context).scale(90.h),
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: _categories.length,
@@ -683,7 +690,8 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
                       ),
                       SizedBox(height: 2.h),
                       Text(
-                        u.surchargeLabel,
+                        u.hint(l),
+                        textAlign: TextAlign.center,
                         style: TextStyle(
                           color: isSelected
                               ? AppColors.primary
@@ -736,17 +744,15 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
             ),
           ),
           if (_urgency != _Urgency.standard)
+            _buildSummaryRow(l.tr('urgency'), _urgency.localizedLabel(l), cs),
+          if (_serviceFee > 0) ...[
+            Divider(color: cs.outlineVariant, height: 24.h),
             _buildSummaryRow(
-              'Urgency: ${_urgency.localizedLabel(l)}',
-              '\$${_urgency.surcharge.toStringAsFixed(2)}',
+              l.tr('serviceFee'),
+              '\$${_serviceFee.toStringAsFixed(2)}',
               cs,
             ),
-          Divider(color: cs.outlineVariant, height: 24.h),
-          _buildSummaryRow(
-            l.tr('serviceFee'),
-            '\$${_serviceFee.toStringAsFixed(2)}',
-            cs,
-          ),
+          ],
         ],
       ),
     );
@@ -798,7 +804,7 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                l.tr('totalPrice'),
+                l.tr('svcGuidePrice'),
                 style: TextStyle(
                   color: cs.onSurfaceVariant,
                   fontSize: 12.sp,
@@ -824,12 +830,12 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
                       final rental = widget.rental;
                       final address = rental != null
                           ? '${rental.address}, ${rental.location.split(',').first.trim()}'
-                          : '123 Peace Street, Hodan';
+                          : context.tr('No property on file');
                       final subtitle = rental != null
                           ? rental.location.contains(',')
                                 ? '${rental.location.split(',').last.trim()}, Somalia'
                                 : rental.location
-                          : 'Mogadishu, Somalia';
+                          : context.tr('Contact your property manager to link a lease');
 
                       Navigator.of(context).push(
                         MaterialPageRoute(
@@ -837,6 +843,7 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
                             items: _selectedItems
                                 .map(
                                   (i) => CheckoutServiceItem(
+                                    id: i.id,
                                     name: i.name,
                                     price: i.price,
                                     icon: i.icon,
@@ -846,11 +853,12 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
                                 )
                                 .toList(),
                             urgencyLabel: _urgency.label,
-                            urgencySurcharge: _urgency.surcharge,
+                            urgencySurcharge: 0,
                             serviceFee: _serviceFee,
                             propertyAddress: address,
                             propertySubtitle: subtitle,
                             description: _descController.text.trim(),
+                            rental: rental,
                           ),
                         ),
                       );
@@ -866,7 +874,7 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
                 ),
                 padding: EdgeInsets.symmetric(vertical: 16.h),
                 elevation: 0,
-                textStyle: TextStyle(
+                textStyle: GoogleFonts.poppins(
                   fontSize: 14.sp,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.5,

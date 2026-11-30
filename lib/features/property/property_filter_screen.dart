@@ -1,13 +1,19 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/models/property.dart';
-import '../../services/api_service.dart';
+import '../../data/listings_repository.dart';
 import 'property_details_screen.dart';
+import 'package:salguri/core/l10n/app_localizations.dart';
 
 class PropertyFilterScreen extends StatefulWidget {
-  const PropertyFilterScreen({super.key});
+  const PropertyFilterScreen({super.key, this.query});
+
+  /// Text typed into the home page's search: it fills this screen's search box.
+  final ValueListenable<String>? query;
 
   @override
   State<PropertyFilterScreen> createState() => _PropertyFilterScreenState();
@@ -18,13 +24,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
   Timer? _debounce;
 
   // Location
-  final List<String> _districts = [
-    'Hodan',
-    'Waberi',
-    'Abdiaziz',
-    'Bondhere',
-    'Hamar Weyne',
-  ];
+  List<String> _districts = const [];
   final Set<String> _selectedDistricts = {};
 
   // Property type
@@ -59,12 +59,31 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
   void initState() {
     super.initState();
     _searchController.addListener(_onSearchChanged);
+    widget.query?.addListener(_takeQuery);
     _fetchFilteredCount();
+    _loadDistricts();
   }
+
+  /// The areas that have listings right now, so every choice finds something.
+  Future<void> _loadDistricts() async {
+    try {
+      final found = await ListingsRepository.instance.search(const ListingFilter(), 100);
+      final names = {
+        for (final p in found.value)
+          if (p.location.contains(',')) p.location.split(',').first.trim(),
+      }..remove('');
+      if (mounted) setState(() => _districts = names.toList()..sort());
+    } catch (e) {
+      debugPrint('Could not load areas: $e');
+    }
+  }
+
+  void _takeQuery() => _searchController.text = widget.query!.value;
 
   @override
   void dispose() {
     _searchController.removeListener(_onSearchChanged);
+    widget.query?.removeListener(_takeQuery);
     _searchController.dispose();
     _debounce?.cancel();
     super.dispose();
@@ -86,12 +105,6 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
     return int.tryParse(value);
   }
 
-  /// Parse price text like "$275,000" to a number.
-  double? _parsePrice(String priceText) {
-    final cleaned = priceText.replaceAll(RegExp(r'[^\d.]'), '');
-    return double.tryParse(cleaned);
-  }
-
   Future<void> _fetchFilteredCount() async {
     setState(() => _isLoading = true);
     try {
@@ -100,40 +113,33 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
           .map((e) => e.key)
           .toList();
 
-      List<Property> results = await ApiService.filterProperties(
-        search: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-        districts:
-            _selectedDistricts.isNotEmpty ? _selectedDistricts.toList() : null,
-        propertyType:
-            _selectedType != 'Any' ? _selectedType : null,
-        minBeds: _parseBedsBaths(_selectedBedrooms),
-        minBaths: _parseBedsBaths(_selectedBathrooms),
-        minSqft: _sizeRange.start.round() > 0 ? _sizeRange.start.round() : null,
-        maxSqft: _sizeRange.end.round() < 1000 ? _sizeRange.end.round() : null,
-        amenities: selectedAmenities.isNotEmpty ? selectedAmenities : null,
-      );
+      // The search runs on the server: price, rooms, size, type and amenities.
+      // It takes one district at a time, so several are searched side by side.
+      ListingFilter filterFor(String? district) => ListingFilter(
+            query: _searchController.text,
+            district: district,
+            propertyType: _selectedType != 'Any' ? _selectedType.toLowerCase() : null,
+            minPrice: _priceRange.start > 0 ? _priceRange.start : null,
+            maxPrice: _priceRange.end < 10000 ? _priceRange.end : null,
+            minBeds: _parseBedsBaths(_selectedBedrooms),
+            minBaths: _parseBedsBaths(_selectedBathrooms),
+            minSqft: _sizeRange.start.round() > 0 ? _sizeRange.start.round() : null,
+            maxSqft: _sizeRange.end.round() < 1000 ? _sizeRange.end.round() : null,
+            amenities: [for (final a in selectedAmenities) a.toLowerCase()],
+          );
+      final listings = ListingsRepository.instance;
+      final pages = await Future.wait([
+        if (_selectedDistricts.isEmpty) listings.search(filterFor(null), 100),
+        for (final d in _selectedDistricts) listings.search(filterFor(d), 100),
+      ]);
+      final seen = <String>{};
+      final results = [
+        for (final page in pages)
+          for (final p in page.value)
+            if (seen.add(p.id)) p,
+      ];
 
-      // Client-side price filtering (price is stored as text like "$275,000")
-      final minPrice = _priceRange.start;
-      final maxPrice = _priceRange.end;
-      if (minPrice > 0 || maxPrice < 10000) {
-        results = results.where((p) {
-          final price = _parsePrice(p.price);
-          if (price == null) return true;
-          // Convert filter range (0-10000) to actual price scale
-          // The slider is in hundreds, so multiply by appropriate factor
-          // Actually the DB prices are like 275000 and slider goes 0-10000
-          // Let's compare directly: slider max 10000 means $10,000+
-          // But DB has $275,000. So we need to interpret slider as thousands:
-          // slider 500 = $500, slider 4500 = $4,500
-          // But DB prices are like 275000...
-          // Let's just use the raw parsed price vs slider * 1 (slider represents actual USD)
-          return price >= minPrice && (maxPrice >= 10000 || price <= maxPrice);
-        }).toList();
-      }
-
+      if (!mounted) return;
       setState(() {
         _filteredProperties = results;
         _resultCount = results.length;
@@ -141,7 +147,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
       });
     } catch (e) {
       debugPrint('Error filtering properties: $e');
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -223,7 +229,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
               SizedBox(width: 12.w),
               Expanded(
                 child: Text(
-                  'Filters',
+                  context.tr('filters'),
                   style: TextStyle(
                     color: cs.onSurface,
                     fontSize: 20.sp,
@@ -234,7 +240,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
               TextButton(
                 onPressed: _resetAll,
                 child: Text(
-                  'Reset all',
+                  context.tr('resetAll'),
                   style: TextStyle(
                     color: AppColors.primary,
                     fontWeight: FontWeight.w600,
@@ -252,7 +258,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
             controller: _searchController,
             style: TextStyle(fontSize: 14.sp, color: cs.onSurface),
             decoration: InputDecoration(
-              hintText: 'Search by neighborhood in Mogadishu...',
+              hintText: context.tr('searchNeighborhoodHint'),
               hintStyle: TextStyle(color: cs.outline, fontSize: 14.sp),
               prefixIcon: Icon(Icons.search, color: cs.outline, size: 22.r),
               filled: true,
@@ -282,12 +288,13 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
   // ---------- Location ----------
 
   Widget _buildLocationSection(ColorScheme cs) {
+    if (_districts.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: EdgeInsets.all(16.r),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _sectionTitle('LOCATION (DISTRICTS)', cs),
+          _sectionTitle(context.tr('locationDistricts'), cs),
           SizedBox(height: 12.h),
           Wrap(
             spacing: 8.w,
@@ -354,7 +361,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _sectionTitle('PROPERTY TYPE', cs),
+          _sectionTitle(context.tr('propertyType'), cs),
           SizedBox(height: 12.h),
           Row(
             children: types.map((t) {
@@ -428,7 +435,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _sectionTitle('PRICE RANGE (USD)', cs),
+              _sectionTitle(context.tr('priceRangeUsd'), cs),
               Text(
                 '\$${_formatNumber(_priceRange.start.round())} - \$${_formatNumber(_priceRange.end.round())}${_priceRange.end >= 10000 ? '+' : ''}',
                 style: TextStyle(
@@ -486,7 +493,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _sectionTitle('BEDROOMS', cs),
+          _sectionTitle(context.tr('bedrooms'), cs),
           SizedBox(height: 12.h),
           _buildChipRow(
             ['Any', '1', '2', '3', '4+'],
@@ -498,7 +505,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
             cs,
           ),
           SizedBox(height: 20.h),
-          _sectionTitle('BATHROOMS', cs),
+          _sectionTitle(context.tr('bathrooms'), cs),
           SizedBox(height: 12.h),
           _buildChipRow(
             ['Any', '1', '2', '3+'],
@@ -564,7 +571,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _sectionTitle('SIZE (SQM)', cs),
+              _sectionTitle(context.tr('sizeSqft'), cs),
               Text(
                 '${_sizeRange.start.round()} - ${_sizeRange.end.round()}${_sizeRange.end >= 1000 ? '+' : ''} sqm',
                 style: TextStyle(
@@ -623,7 +630,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _sectionTitle('AMENITIES', cs),
+          _sectionTitle(context.tr('amenitiesCaps'), cs),
           SizedBox(height: 16.h),
           GridView.builder(
             shrinkWrap: true,
@@ -715,7 +722,7 @@ class _PropertyFilterScreenState extends State<PropertyFilterScreen> {
                   ),
                 ),
                 child: Text(
-                  'Clear Filters',
+                  context.tr('clearFilters'),
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.sp),
                 ),
               ),
@@ -807,7 +814,7 @@ class _FilteredResultsScreen extends StatelessWidget {
                   ),
                   Expanded(
                     child: Text(
-                      'SEARCH RESULTS',
+                      context.tr('searchResults'),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: cs.onSurface,
@@ -849,7 +856,7 @@ class _FilteredResultsScreen extends StatelessWidget {
                               size: 64.r, color: cs.outlineVariant),
                           SizedBox(height: 16.h),
                           Text(
-                            'No properties match your filters',
+                            context.tr('noMatchFilters'),
                             style: TextStyle(
                               color: cs.onSurfaceVariant,
                               fontSize: 16.sp,
@@ -858,7 +865,7 @@ class _FilteredResultsScreen extends StatelessWidget {
                           ),
                           SizedBox(height: 8.h),
                           Text(
-                            'Try adjusting your search criteria',
+                            context.tr('tryAdjusting'),
                             style: TextStyle(
                               color: cs.outline,
                               fontSize: 14.sp,
@@ -917,8 +924,7 @@ class _FilteredResultsScreen extends StatelessWidget {
                   height: 180.h,
                   width: double.infinity,
                   child: property.images.isNotEmpty
-                      ? Image.network(
-                          property.images.first,
+                      ? Image(image: CachedNetworkImageProvider(property.listImage ?? property.images.first),
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => Container(
                             color: cs.surfaceContainerHighest,
@@ -975,7 +981,7 @@ class _FilteredResultsScreen extends StatelessWidget {
                     padding:
                         EdgeInsets.symmetric(horizontal: 10.w, vertical: 5.h),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFDCFCE7),
+                      color: AppColors.successSoft,
                       borderRadius: BorderRadius.circular(8.r),
                     ),
                     child: Text(

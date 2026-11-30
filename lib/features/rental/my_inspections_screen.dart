@@ -1,14 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:intl/intl.dart';
+import 'package:salguri/core/l10n/app_localizations.dart';
+import 'package:salguri_core/salguri_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/models/document_template.dart';
-import '../../services/api_service.dart';
+import '../../core/utils/error_text.dart';
+import '../../data/real_estate_repository.dart';
 import 'document_signing_screen.dart';
 
-/// Tenant's "My Inspections" — lists every inspection this account is the
-/// linked tenant on. Mirrors `my_leases_screen.dart`.
+/// The tenant's inspections: seen from the moment they're scheduled, the
+/// report once it's done, and signing when everyone signs off. Works
+/// offline from the last copy.
 class MyInspectionsScreen extends StatefulWidget {
   const MyInspectionsScreen({super.key});
 
@@ -28,58 +33,47 @@ class _MyInspectionsScreenState extends State<MyInspectionsScreen> {
 
   Future<void> _load() async {
     try {
-      final inspections = await ApiService.getMyInspections();
+      final inspections = await RealEstateRepository.instance.myInspections();
       if (!mounted) return;
       setState(() {
-        _inspections = inspections;
+        _inspections = inspections.value;
         _error = null;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = e.toString());
+      setState(() => _error = errorText(e));
     }
   }
 
-  Future<void> _openInspection(MyInspectionSummary inspection) async {
-    final isFullySigned = inspection.businessSigned && inspection.tenantSigned;
-    if (isFullySigned && inspection.sealedReportUrl != null) {
-      try {
-        final url = await ApiService.getSealedDocumentUrl(
-          documentType: 'inspection',
-          documentId: inspection.id,
-        );
-        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-      } catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Could not open report: $e')));
-      }
-      return;
-    }
-    if (!inspection.signOffRequired ||
-        inspection.tenantSigned ||
-        inspection.status != 'signature_required') {
-      // Nothing for the tenant to do yet — no sign-off required, already
-      // signed, or staff hasn't completed the walkthrough/report yet.
-      return;
-    }
+  Future<void> _sign(MyInspectionSummary inspection) async {
+    final account = Salguri.instance.account;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => DocumentSigningScreen(
-          documentType: 'inspection',
-          documentId: inspection.id,
-          templateId: inspection.templateId,
-          fallbackDocumentUrl: inspection.reportUrl,
+          linkPath: RealEstateRepository.inspectionReportPath(inspection.id),
+          signPath: RealEstateRepository.inspectionSignaturePath(inspection.id),
+          signerRole: 'tenant',
+          signerDisplayName: account?.fullName ?? account?.email ?? '',
         ),
       ),
     );
     await _load();
   }
 
+  Future<void> _openReport(MyInspectionSummary inspection) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final document = await RealEstateRepository.instance.document(RealEstateRepository.inspectionReportPath(inspection.id));
+      await launchUrl(Uri.parse(document.url), mode: LaunchMode.externalApplication);
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorText(e))));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('My Inspections')),
+      appBar: AppBar(title: Text(context.tr('myInspections'))),
       body: SafeArea(
         child: Builder(builder: (context) {
           final inspections = _inspections;
@@ -95,7 +89,7 @@ class _MyInspectionsScreenState extends State<MyInspectionsScreen> {
             );
           }
           if (inspections!.isEmpty) {
-            return const Center(child: Text('No inspections yet.'));
+            return Center(child: Text(context.tr('noInspectionsYet')));
           }
           return RefreshIndicator(
             onRefresh: _load,
@@ -103,8 +97,11 @@ class _MyInspectionsScreenState extends State<MyInspectionsScreen> {
               padding: EdgeInsets.fromLTRB(16.w, 16.h, 16.w, 32.h),
               itemCount: inspections.length,
               separatorBuilder: (_, _) => SizedBox(height: 10.h),
-              itemBuilder: (_, i) =>
-                  _InspectionCard(inspection: inspections[i], onTap: () => _openInspection(inspections[i])),
+              itemBuilder: (_, i) => _InspectionCard(
+                inspection: inspections[i],
+                onSign: () => _sign(inspections[i]),
+                onReport: () => _openReport(inspections[i]),
+              ),
             ),
           );
         }),
@@ -115,83 +112,96 @@ class _MyInspectionsScreenState extends State<MyInspectionsScreen> {
 
 class _InspectionCard extends StatelessWidget {
   final MyInspectionSummary inspection;
-  final VoidCallback onTap;
-  const _InspectionCard({required this.inspection, required this.onTap});
+  final VoidCallback onSign;
+  final VoidCallback onReport;
+  const _InspectionCard({required this.inspection, required this.onSign, required this.onReport});
 
-  (String, Color) get _statusStyle => switch (inspection.status) {
-        'report_ready' => ('REPORT READY', AppColors.success),
-        'signature_required' => ('SIGNATURE REQUIRED', AppColors.warning),
-        'archived' => ('ARCHIVED', AppColors.textMuted),
-        _ => ('SCHEDULED', AppColors.textSecondary),
+  (String, Color) _statusStyle(BuildContext context) => switch (inspection.status) {
+        'published' || 'report_ready' => (context.tr('inspectionReportReady'), AppColors.success),
+        'in_progress' => (context.tr('inspectionInProgress'), AppColors.warning),
+        'signature_required' => (context.tr('inspectionSignatureRequired'), AppColors.warning),
+        'signed' => (context.tr('inspectionSigned'), AppColors.success),
+        'archived' => (context.tr('inspectionArchived'), AppColors.textMuted),
+        _ => (context.tr('inspectionScheduled'), AppColors.textSecondary),
       };
 
   @override
   Widget build(BuildContext context) {
-    final (label, color) = _statusStyle;
-    final needsMySignature = inspection.signOffRequired && !inspection.tenantSigned &&
-        inspection.status == 'signature_required';
+    final (label, color) = _statusStyle(context);
+    final toSign = inspection.status == 'signature_required';
+    // The report shows once management published it (before that the
+    // server says in_progress, even when the report is written).
+    final hasReport = inspection.hasReport && const {'published', 'signed', 'archived'}.contains(inspection.status);
 
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16.r),
-      child: Container(
-        padding: EdgeInsets.all(16.r),
-        decoration: BoxDecoration(
-          color: AppColors.cardBg,
-          borderRadius: BorderRadius.circular(16.r),
-          border: Border.all(color: AppColors.border),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        inspection.title.isEmpty ? inspection.propertyTitle : inspection.title,
-                        style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
-                      ),
-                      if (inspection.propertyAddress.isNotEmpty) ...[
-                        SizedBox(height: 3.h),
-                        Text(
-                          inspection.propertyAddress,
-                          style: TextStyle(fontSize: 12.sp, color: AppColors.textMuted),
-                        ),
-                      ],
-                    ],
-                  ),
+    return Container(
+      padding: EdgeInsets.all(16.r),
+      decoration: BoxDecoration(
+        color: AppColors.cardBg,
+        borderRadius: BorderRadius.circular(16.r),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      inspection.title.isEmpty ? inspection.propertyTitle : inspection.title,
+                      style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                    ),
+                    SizedBox(height: 3.h),
+                    Text(
+                      [
+                        if (inspection.propertyTitle.isNotEmpty) inspection.propertyTitle,
+                        if (inspection.scheduledAt case final at?) DateFormat.yMMMd().add_jm().format(at),
+                      ].join(' · '),
+                      style: TextStyle(fontSize: 12.sp, color: AppColors.textMuted),
+                    ),
+                  ],
                 ),
-                Container(
-                  padding: EdgeInsets.symmetric(horizontal: 8.w, vertical: 4.h),
-                  decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6.r)),
-                  child: Text(
-                    label,
-                    style: TextStyle(fontSize: 10.sp, fontWeight: FontWeight.w800, color: Colors.white),
-                  ),
-                ),
-              ],
-            ),
-            if (needsMySignature) ...[
-              SizedBox(height: 12.h),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: onTap,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
-                    shape: const StadiumBorder(),
-                  ),
-                  child: const Text('Sign Now'),
+              ),
+              Container(
+                padding: EdgeInsets.symmetric(horizontal: 8.w, vertical: 4.h),
+                decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6.r)),
+                child: Text(
+                  label,
+                  style: TextStyle(fontSize: 10.sp, fontWeight: FontWeight.w800, color: Colors.white),
                 ),
               ),
             ],
+          ),
+          if (toSign) ...[
+            SizedBox(height: 12.h),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: onSign,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  shape: const StadiumBorder(),
+                ),
+                child: Text(context.tr('viewAndSign')),
+              ),
+            ),
+          ] else if (hasReport) ...[
+            SizedBox(height: 12.h),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: onReport,
+                icon: Icon(inspection.sealed ? Icons.verified_outlined : Icons.description_outlined, size: 18.r),
+                label: Text(context.tr(inspection.sealed ? 'viewSealedReport' : 'viewReport')),
+                style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
+              ),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

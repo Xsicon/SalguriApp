@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:salguri_core/salguri_core.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_colors.dart';
@@ -11,7 +12,7 @@ class AppTheme {
       seedColor: AppColors.primary,
       primary: AppColors.primary,
       secondary: AppColors.accent,
-      surface: AppColors.surface,
+      surface: AppColors.lightSurface,
       brightness: Brightness.light,
     );
     final textTheme = GoogleFonts.poppinsTextTheme(ThemeData.light().textTheme);
@@ -20,18 +21,33 @@ class AppTheme {
       brightness: Brightness.light,
       textTheme: textTheme,
       colorScheme: colorScheme,
-      scaffoldBackgroundColor: AppColors.surface,
+      // Lists that open over the page (dropdowns, ⋯ menus): a plain card
+      // with rounded corners, not Material's tinted, square default.
+      canvasColor: AppColors.white,
+      popupMenuTheme: PopupMenuThemeData(
+        color: AppColors.white,
+        surfaceTintColor: Colors.transparent,
+        elevation: 4,
+        shadowColor: Colors.black.withValues(alpha: 0.18),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: const Color(0xFFE2E8F0))),
+      ),
+      focusColor: AppColors.primary.withValues(alpha: 0.08),
+      hoverColor: AppColors.primary.withValues(alpha: 0.05),
+      snackBarTheme: salguriSnackBarTheme(),
+      scaffoldBackgroundColor: AppColors.lightSurface,
       appBarTheme: AppBarTheme(
+        // Readable status bar icons over this theme's top bars.
+        systemOverlayStyle: SystemBars.onLight,
         backgroundColor: AppColors.white,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         centerTitle: true,
         titleTextStyle: GoogleFonts.poppins(
-          color: AppColors.textPrimary,
+          color: AppColors.lightTextPrimary,
           fontSize: 17.sp,
           fontWeight: FontWeight.w700,
         ),
-        iconTheme: IconThemeData(color: AppColors.textPrimary, size: 22.r),
+        iconTheme: IconThemeData(color: AppColors.lightTextPrimary, size: 22.r),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
@@ -39,7 +55,10 @@ class AppTheme {
           foregroundColor: AppColors.white,
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14.r)),
-          padding: EdgeInsets.symmetric(vertical: 16.h),
+          // Height comes from the minimum size, not padding: padding above and below
+          // cut the text off in buttons with a fixed height on short screens.
+          padding: EdgeInsets.symmetric(horizontal: 16.w),
+          minimumSize: Size(64.w, 52.h),
           textStyle: GoogleFonts.poppins(
             fontSize: 15.sp,
             fontWeight: FontWeight.w700,
@@ -49,10 +68,13 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: AppColors.textPrimary,
-          side: const BorderSide(color: AppColors.border),
+          foregroundColor: AppColors.lightTextPrimary,
+          side: const BorderSide(color: AppColors.lightBorder),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14.r)),
-          padding: EdgeInsets.symmetric(vertical: 16.h),
+          // Height comes from the minimum size, not padding: padding above and below
+          // cut the text off in buttons with a fixed height on short screens.
+          padding: EdgeInsets.symmetric(horizontal: 16.w),
+          minimumSize: Size(64.w, 52.h),
           textStyle: GoogleFonts.poppins(
             fontSize: 15.sp,
             fontWeight: FontWeight.w700,
@@ -63,7 +85,7 @@ class AppTheme {
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
         backgroundColor: AppColors.white,
         selectedItemColor: AppColors.primary,
-        unselectedItemColor: AppColors.textMuted,
+        unselectedItemColor: AppColors.lightTextMuted,
         selectedLabelStyle: GoogleFonts.poppins(fontSize: 11.sp, fontWeight: FontWeight.w600),
         unselectedLabelStyle: GoogleFonts.poppins(fontSize: 11.sp, fontWeight: FontWeight.w500),
         type: BottomNavigationBarType.fixed,
@@ -74,7 +96,7 @@ class AppTheme {
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18.r),
-          side: const BorderSide(color: AppColors.border, width: 0.5),
+          side: const BorderSide(color: AppColors.lightBorder, width: 0.5),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -83,23 +105,23 @@ class AppTheme {
         contentPadding: EdgeInsets.symmetric(horizontal: 18.w, vertical: 16.h),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14.r),
-          borderSide: const BorderSide(color: AppColors.border),
+          borderSide: const BorderSide(color: AppColors.lightBorder),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14.r),
-          borderSide: const BorderSide(color: AppColors.border),
+          borderSide: const BorderSide(color: AppColors.lightBorder),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14.r),
           borderSide: const BorderSide(color: AppColors.primary, width: 1.5),
         ),
         hintStyle: GoogleFonts.poppins(
-          color: AppColors.textMuted,
+          color: AppColors.lightTextMuted,
           fontSize: 15.sp,
         ),
       ),
       dividerTheme: const DividerThemeData(
-        color: AppColors.divider,
+        color: AppColors.lightDivider,
         thickness: 1,
         space: 1,
       ),
@@ -112,6 +134,9 @@ class AppTheme {
       primary: AppColors.primary,
       secondary: AppColors.accent,
       brightness: Brightness.dark,
+      surface: AppColors.darkSurface,
+      surfaceContainer: AppColors.darkCard,
+      surfaceContainerHighest: const Color(0xFF334155),
     );
     final textTheme = GoogleFonts.poppinsTextTheme(ThemeData.dark().textTheme);
     return ThemeData(
@@ -119,8 +144,23 @@ class AppTheme {
       brightness: Brightness.dark,
       textTheme: textTheme,
       colorScheme: colorScheme,
+      // Lists that open over the page (dropdowns, ⋯ menus): a plain card
+      // with rounded corners, not Material's tinted, square default.
+      canvasColor: AppColors.darkCard,
+      popupMenuTheme: PopupMenuThemeData(
+        color: AppColors.darkCard,
+        surfaceTintColor: Colors.transparent,
+        elevation: 4,
+        shadowColor: Colors.black.withValues(alpha: 0.5),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: colorScheme.outlineVariant)),
+      ),
+      focusColor: AppColors.primary.withValues(alpha: 0.16),
+      hoverColor: AppColors.primary.withValues(alpha: 0.10),
+      snackBarTheme: salguriSnackBarTheme(),
       scaffoldBackgroundColor: colorScheme.surface,
       appBarTheme: AppBarTheme(
+        // Readable status bar icons over this theme's top bars.
+        systemOverlayStyle: SystemBars.onDark,
         backgroundColor: colorScheme.surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -138,7 +178,10 @@ class AppTheme {
           foregroundColor: Colors.white,
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14.r)),
-          padding: EdgeInsets.symmetric(vertical: 16.h),
+          // Height comes from the minimum size, not padding: padding above and below
+          // cut the text off in buttons with a fixed height on short screens.
+          padding: EdgeInsets.symmetric(horizontal: 16.w),
+          minimumSize: Size(64.w, 52.h),
           textStyle: GoogleFonts.poppins(
             fontSize: 15.sp,
             fontWeight: FontWeight.w700,
@@ -151,7 +194,10 @@ class AppTheme {
           foregroundColor: colorScheme.onSurface,
           side: BorderSide(color: colorScheme.outlineVariant),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14.r)),
-          padding: EdgeInsets.symmetric(vertical: 16.h),
+          // Height comes from the minimum size, not padding: padding above and below
+          // cut the text off in buttons with a fixed height on short screens.
+          padding: EdgeInsets.symmetric(horizontal: 16.w),
+          minimumSize: Size(64.w, 52.h),
           textStyle: GoogleFonts.poppins(
             fontSize: 15.sp,
             fontWeight: FontWeight.w700,

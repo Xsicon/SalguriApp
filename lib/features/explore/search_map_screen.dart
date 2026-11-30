@@ -1,4 +1,8 @@
+import 'package:cached_network_image/cached_network_image.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import '../../core/widgets/save_heart.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:latlong2/latlong.dart';
@@ -6,7 +10,9 @@ import '../../core/constants/app_colors.dart';
 import '../../core/models/agent.dart';
 import '../../core/models/property.dart';
 import '../../core/models/service_category.dart';
-import '../../services/api_service.dart';
+import '../../data/listings_repository.dart';
+import '../../data/services_repository.dart';
+import 'package:salguri/core/l10n/app_localizations.dart';
 
 class SearchMapScreen extends StatefulWidget {
   const SearchMapScreen({super.key});
@@ -63,6 +69,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -70,19 +77,17 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
 
   Future<void> _loadProperties() async {
     setState(() => _isLoading = true);
+    final listings = ListingsRepository.instance;
     try {
-      final results = await Future.wait([
-        ApiService.getAllProperties(),
-        ApiService.getTopAgents(limit: 5),
-        ApiService.getServiceCategories(popular: true),
-        ApiService.getMarketStats(),
-      ]);
+      final found = await listings.search(ListingFilter(query: _searchController.text), 100);
+      final stats = await listings.stats().catchError((_) => <String, dynamic>{});
+      final categories = await ServicesRepository.instance.categories(popular: true).catchError((_) => <ServiceCategory>[]);
       if (!mounted) return;
       setState(() {
-        _properties = results[0] as List<Property>;
-        _topAgents = results[1] as List<Agent>;
-        _serviceCategories = results[2] as List<ServiceCategory>;
-        _marketStats = results[3] as Map<String, dynamic>;
+        _properties = found.value;
+        _topAgents = listings.agenciesIn(found.value);
+        _serviceCategories = categories;
+        _marketStats = _withAverages(stats, found.value);
         _isLoading = false;
       });
     } catch (e) {
@@ -95,9 +100,28 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
     }
   }
 
+  Timer? _searchDebounce;
+
+  /// Searches as the person types (the server matches words from the title and location).
   void _onSearch(String query) {
-    // Search filtering could be implemented here
-    debugPrint('Search: $query');
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 400), _loadProperties);
+  }
+
+  /// The server counts listings; sizes and rooms are averaged here from what's shown.
+  static Map<String, dynamic> _withAverages(Map<String, dynamic> stats, List<Property> shown) {
+    double average(Iterable<int> values) {
+      final known = values.where((v) => v > 0).toList();
+      return known.isEmpty ? 0 : known.reduce((a, b) => a + b) / known.length;
+    }
+
+    return {
+      'total_properties': stats['listings'] ?? shown.length,
+      'for_rent': stats['for_rent'] ?? shown.where((p) => p.type == 'For Rent').length,
+      'for_sale': stats['for_sale'] ?? shown.where((p) => p.type == 'For Sale').length,
+      'average_sqft': average(shown.map((p) => p.sqft)).round(),
+      'average_beds': average(shown.map((p) => p.beds)).toStringAsFixed(1),
+    };
   }
 
   @override
@@ -146,7 +170,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
               onChanged: _onSearch,
               style: TextStyle(fontSize: 15.sp, color: cs.onSurface),
               decoration: InputDecoration(
-                hintText: 'Search properties, agents, or area',
+                hintText: context.tr('searchPropertiesAgentsArea'),
                 hintStyle: TextStyle(color: cs.outline, fontSize: 14.sp),
                 prefixIcon: Icon(Icons.search, color: cs.outline, size: 22.r),
                 suffixIcon: Icon(Icons.tune_outlined,
@@ -180,7 +204,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
   Widget _buildLocationTags() {
     final cs = Theme.of(context).colorScheme;
     return SizedBox(
-      height: 48.h,
+      height: MediaQuery.textScalerOf(context).scale(48.h),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.fromLTRB(16.w, 10.h, 16.w, 6.h),
@@ -276,7 +300,8 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
             userAgentPackageName: 'com.salguri.app',
           ),
           MarkerLayer(
-            markers: _properties.map((property) {
+            // Only listings their business has pinned on the map.
+            markers: _properties.where((p) => p.hasLocation).map((property) {
               final isSelected = _selectedProperty?.id == property.id;
               return Marker(
                 point: LatLng(property.latitude, property.longitude),
@@ -326,7 +351,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
     return Padding(
       padding: EdgeInsets.fromLTRB(16.w, 16.h, 16.w, 0.h),
       child: SizedBox(
-        height: 80.h,
+        height: MediaQuery.textScalerOf(context).scale(80.h),
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           itemCount: _categories.length,
@@ -386,7 +411,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
   Widget _buildFilterBar() {
     final cs = Theme.of(context).colorScheme;
     return SizedBox(
-      height: 44.h,
+      height: MediaQuery.textScalerOf(context).scale(44.h),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.fromLTRB(16.w, 4.h, 16.w, 4.h),
@@ -448,7 +473,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
             ),
           ),
           SizedBox(
-            height: 180.h,
+            height: MediaQuery.textScalerOf(context).scale(180.h),
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.symmetric(horizontal: 16.w),
@@ -471,10 +496,12 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
     return GestureDetector(
       onTap: () {
         setState(() => _selectedProperty = property);
-        _mapController.move(
-          LatLng(property.latitude, property.longitude),
-          14.0,
-        );
+        if (property.hasLocation) {
+          _mapController.move(
+            LatLng(property.latitude, property.longitude),
+            14.0,
+          );
+        }
       },
       child: Container(
         width: 240.w,
@@ -501,8 +528,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
             SizedBox(
               height: 100.h,
               width: double.infinity,
-              child: Image.network(
-                property.images.isNotEmpty ? property.images.first : '',
+              child: Image(image: CachedNetworkImageProvider(property.listImage ?? ''),
                 fit: BoxFit.cover,
                 errorBuilder: (_, _, _) => Container(
                   color: cs.surfaceContainerHighest,
@@ -542,8 +568,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
                         ),
                       ),
                       const Spacer(),
-                      Icon(Icons.favorite_border,
-                          color: cs.outline, size: 18.r),
+                      SaveHeart(listingId: property.id, color: cs.outline),
                     ],
                   ),
                   SizedBox(height: 3.h),
@@ -612,7 +637,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
           Row(
             children: [
               Text(
-                'Featured Listings',
+                context.tr('featuredListings'),
                 style: TextStyle(
                   color: cs.onSurface,
                   fontSize: 17.sp,
@@ -624,7 +649,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
                 padding:
                     EdgeInsets.symmetric(horizontal: 8.w, vertical: 2.h),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFEF3C7),
+                  color: AppColors.warningSoft,
                   borderRadius: BorderRadius.circular(6.r),
                 ),
                 child: Text(
@@ -667,8 +692,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
                         ),
                         clipBehavior: Clip.antiAlias,
                         child: prop.images.isNotEmpty
-                            ? Image.network(
-                                prop.images.first,
+                            ? Image(image: CachedNetworkImageProvider(prop.listImage ?? prop.images.first),
                                 fit: BoxFit.cover,
                                 errorBuilder: (_, _, _) => Container(
                                   color: cs.surfaceContainerHighest,
@@ -752,7 +776,6 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
     final total = _marketStats['total_properties'] ?? _properties.length;
     final forRent = _marketStats['for_rent'] ?? 0;
     final forSale = _marketStats['for_sale'] ?? 0;
-    final avgRating = (_marketStats['average_rating'] ?? 0.0).toStringAsFixed(1);
     final avgSqft = _marketStats['average_sqft'] ?? 0;
     final avgBeds = _marketStats['average_beds'] ?? 0;
 
@@ -762,7 +785,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Market Stats',
+            context.tr('marketStats'),
             style: TextStyle(
               color: cs.onSurface,
               fontSize: 17.sp,
@@ -786,7 +809,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
             ),
             child: Column(
               children: [
-                _buildStatRow('Listed Properties', '$total', Icons.home_outlined,
+                _buildStatRow(context.tr('listedProperties'), '$total', Icons.home_outlined,
                     AppColors.primary),
                 Divider(height: 24.h, color: cs.outlineVariant),
                 _buildStatRow('For Rent', '$forRent', Icons.vpn_key_outlined,
@@ -795,13 +818,10 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
                 _buildStatRow('For Sale', '$forSale', Icons.sell_outlined,
                     const Color(0xFFF59E0B)),
                 Divider(height: 24.h, color: cs.outlineVariant),
-                _buildStatRow('Avg Rating', avgRating, Icons.star_outline,
-                    const Color(0xFFF59E0B)),
-                Divider(height: 24.h, color: cs.outlineVariant),
-                _buildStatRow('Avg Size', '$avgSqft sqft', Icons.square_foot,
+                _buildStatRow(context.tr('avgSize'), '$avgSqft sqft', Icons.square_foot,
                     AppColors.primary),
                 Divider(height: 24.h, color: cs.outlineVariant),
-                _buildStatRow('Avg Beds', '$avgBeds', Icons.bed_outlined,
+                _buildStatRow(context.tr('avgBeds'), '$avgBeds', Icons.bed_outlined,
                     const Color(0xFF6366F1)),
               ],
             ),
@@ -863,7 +883,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Top Local Agents',
+                context.tr('topLocalAgents'),
                 style: TextStyle(
                   color: cs.onSurface,
                   fontSize: 17.sp,
@@ -871,7 +891,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
                 ),
               ),
               Text(
-                'SEE ALL',
+                context.tr('seeAllCaps'),
                 style: TextStyle(
                   color: AppColors.primary,
                   fontSize: 13.sp,
@@ -961,23 +981,6 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
                         ],
                       ),
                     ),
-                    OutlinedButton(
-                      onPressed: () {},
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.primary,
-                        side: const BorderSide(color: AppColors.primary),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8.r),
-                        ),
-                        padding: EdgeInsets.symmetric(
-                            horizontal: 14.w, vertical: 8.h),
-                        textStyle: TextStyle(
-                          fontSize: 12.sp,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      child: const Text('Contact'),
-                    ),
                   ],
                 ),
               ),
@@ -1021,7 +1024,7 @@ class _SearchMapScreenState extends State<SearchMapScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Trusted Services',
+            context.tr('trustedServices'),
             style: TextStyle(
               color: cs.onSurface,
               fontSize: 17.sp,

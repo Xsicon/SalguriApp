@@ -1,3 +1,5 @@
+import 'package:salguri_core/salguri_core.dart';
+
 class Agent {
   final String id;
   final String name;
@@ -10,6 +12,9 @@ class Agent {
   final String? userId;
   final int propertyCount;
 
+  /// The person's active warning from the Salguri team, for its badge.
+  final AccountWarning? warning;
+
   const Agent({
     required this.id,
     required this.name,
@@ -21,6 +26,7 @@ class Agent {
     this.avatarUrl,
     this.userId,
     this.propertyCount = 0,
+    this.warning,
   });
 
   factory Agent.fromJson(Map<String, dynamic> json) {
@@ -35,6 +41,7 @@ class Agent {
       avatarUrl: json['avatar_url'] as String?,
       userId: json['user_id'] as String?,
       propertyCount: json['property_count'] as int? ?? 0,
+      warning: AccountWarning.fromJson(json['warning'] as Map?),
     );
   }
 

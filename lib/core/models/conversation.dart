@@ -1,14 +1,20 @@
+import 'package:salguri_core/salguri_core.dart';
+
 class ConversationParticipant {
   final String userId;
   final String displayName;
   final String? avatarUrl;
   final String role;
 
+  /// Their active warning from the Salguri team (a business: business_warning), for its badge.
+  final AccountWarning? warning;
+
   const ConversationParticipant({
     required this.userId,
     required this.displayName,
     this.avatarUrl,
     required this.role,
+    this.warning,
   });
 
   factory ConversationParticipant.fromJson(Map<String, dynamic> json) {
@@ -30,6 +36,9 @@ class Conversation {
   final List<ConversationParticipant> participants;
   final int unreadCount;
 
+  /// A group chat: a lease, job or service request with everyone on it.
+  final bool isGroup;
+
   const Conversation({
     required this.id,
     required this.createdAt,
@@ -38,6 +47,7 @@ class Conversation {
     this.lastMessageAt,
     this.participants = const [],
     this.unreadCount = 0,
+    this.isGroup = false,
   });
 
   factory Conversation.fromJson(

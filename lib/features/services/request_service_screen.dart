@@ -1,10 +1,14 @@
+import '../../core/utils/error_text.dart';
+import '../../core/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:salguri_core/salguri_core.dart' show SalguriToast;
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 
+import '../../data/services_repository.dart';
+import '../../data/payments_repository.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/models/rental.dart';
 import '../../core/models/vendor_marketplace.dart';
-import '../../services/api_service.dart';
 import 'my_service_requests_screen.dart';
 
 /// Submits a service request — the customer-facing entry point that
@@ -40,7 +44,7 @@ class _RequestServiceScreenState extends State<RequestServiceScreen> {
     if (_isDirect) {
       _loadingRental = false;
     } else {
-      ApiService.getActiveRental().then((r) {
+      PaymentsRepository.instance.activeRental().catchError((_) => null).then((r) {
         if (!mounted) return;
         setState(() {
           _activeRental = r;
@@ -60,29 +64,47 @@ class _RequestServiceScreenState extends State<RequestServiceScreen> {
 
   Future<void> _submit() async {
     if (!(_form.currentState?.validate() ?? false)) return;
-    if (!_isDirect && _activeRental == null) return;
+    // A repair for a rental goes to its manager; without one there's nobody to send it to here.
+    if (!_isDirect && _activeRental == null) {
+      SalguriToast.warning(context, context.tr('svcNeedRental'));
+      return;
+    }
 
     setState(() => _submitting = true);
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
     try {
-      await ApiService.createVendorServiceRequest(
-        scope: _isDirect ? 'direct' : 'property',
-        rentalId: _isDirect ? null : _activeRental!.id,
-        vendorBusinessUserId: _isDirect ? widget.directVendor!.businessUserId : null,
-        category: _category.text.trim().isEmpty ? 'general' : _category.text.trim(),
+      final services = ServicesRepository.instance;
+      final categories = await services.categories();
+      final typed = _category.text.trim().toLowerCase();
+      final categoryId = widget.directVendor?.categoryId ??
+          categories.where((c) => typed.isNotEmpty && c.name.toLowerCase().contains(typed)).firstOrNull?.id ??
+          categories.first.id;
+      final lease = _isDirect ? null : _activeRental?.lease;
+      final position = (lease?.listingId == null ? null : await services.listingPosition(lease!.listingId!)) ??
+          await services.currentPosition();
+      if (position == null) throw StateError('Turn on location so providers near you get the request.');
+      await services.request(
+        categoryId: categoryId,
         title: _title.text.trim(),
         description: _description.text.trim().isEmpty ? null : _description.text.trim(),
+        location: ServiceLocation(
+          address: _activeRental?.address ?? _activeRental?.location ?? '',
+          latitude: position.latitude,
+          longitude: position.longitude,
+        ),
+        providerId: _isDirect ? widget.directVendor!.businessUserId : null,
+        leaseId: lease?.id,
       );
       if (!mounted) return;
-      messenger.showSnackBar(const SnackBar(content: Text('Request sent.')));
+      messenger.showSnackBar(SnackBar(content: Text(context.tr('svcRequestSent'))));
       navigator.pushReplacement(
         MaterialPageRoute(builder: (_) => const MyServiceRequestsScreen()),
       );
     } catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
-      messenger.showSnackBar(SnackBar(content: Text('Could not send request: $e')));
+      messenger.showSnackBar(SnackBar(content: Text(errorText(e))));
     }
   }
 
@@ -93,7 +115,7 @@ class _RequestServiceScreenState extends State<RequestServiceScreen> {
       appBar: AppBar(
         backgroundColor: AppColors.surface,
         elevation: 0,
-        title: Text('Request Service', style: TextStyle(fontSize: 17.sp, fontWeight: FontWeight.w800)),
+        title: Text(context.tr('svcRequestService'), style: TextStyle(fontSize: 17.sp, fontWeight: FontWeight.w800)),
       ),
       body: SafeArea(
         child: _loadingRental
@@ -103,8 +125,7 @@ class _RequestServiceScreenState extends State<RequestServiceScreen> {
                     child: Padding(
                       padding: EdgeInsets.all(24.r),
                       child: Text(
-                        'You need an active lease to request property service. '
-                        'Try the Job Marketplace to book a provider directly instead.',
+                        context.tr('svcNeedLeaseOrMarketplace'),
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 14.sp, color: AppColors.textMuted),
                       ),
@@ -123,7 +144,7 @@ class _RequestServiceScreenState extends State<RequestServiceScreen> {
                               borderRadius: BorderRadius.circular(14.r),
                             ),
                             child: Text(
-                              'Requesting from ${widget.directVendor!.companyName}',
+                              context.tr('svcRequestingFromA0', {'a0': widget.directVendor!.companyName}),
                               style: TextStyle(fontSize: 13.sp, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
                             ),
                           ),
@@ -136,33 +157,33 @@ class _RequestServiceScreenState extends State<RequestServiceScreen> {
                               borderRadius: BorderRadius.circular(14.r),
                             ),
                             child: Text(
-                              'For your property: ${_activeRental!.address}',
+                              context.tr('svcForYourPropertyA0', {'a0': _activeRental!.address}),
                               style: TextStyle(fontSize: 13.sp, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
                             ),
                           ),
                           SizedBox(height: 16.h),
                         ],
-                        Text('CATEGORY', style: TextStyle(fontSize: 11.sp, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
+                        Text(context.tr('svcCategory'), style: TextStyle(fontSize: 11.sp, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
                         SizedBox(height: 6.h),
                         TextFormField(
                           controller: _category,
-                          decoration: const InputDecoration(hintText: 'e.g. plumbing, cleaning, landscaping'),
+                          decoration: InputDecoration(hintText: context.tr('svcEGPlumbingCleaningLandscaping')),
                         ),
                         SizedBox(height: 16.h),
-                        Text('TITLE', style: TextStyle(fontSize: 11.sp, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
+                        Text(context.tr('svcTitle'), style: TextStyle(fontSize: 11.sp, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
                         SizedBox(height: 6.h),
                         TextFormField(
                           controller: _title,
-                          decoration: const InputDecoration(hintText: 'e.g. Leaking kitchen faucet'),
-                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                          decoration: InputDecoration(hintText: context.tr('svcEGLeakingKitchenFaucet')),
+                          validator: (v) => (v == null || v.trim().isEmpty) ? context.tr('Required') : null,
                         ),
                         SizedBox(height: 16.h),
-                        Text('DESCRIPTION', style: TextStyle(fontSize: 11.sp, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
+                        Text(context.tr('svcDescription'), style: TextStyle(fontSize: 11.sp, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
                         SizedBox(height: 6.h),
                         TextFormField(
                           controller: _description,
                           maxLines: 4,
-                          decoration: const InputDecoration(hintText: 'Describe what needs to be done'),
+                          decoration: InputDecoration(hintText: context.tr('svcDescribeWhatNeedsToBe')),
                         ),
                         SizedBox(height: 24.h),
                         SizedBox(
@@ -178,7 +199,7 @@ class _RequestServiceScreenState extends State<RequestServiceScreen> {
                             ),
                             child: _submitting
                                 ? SizedBox(width: 22.w, height: 22.h, child: const CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                                : Text('Submit Request', style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w800)),
+                                : Text(context.tr('svcSubmitRequest'), style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w800)),
                           ),
                         ),
                       ],

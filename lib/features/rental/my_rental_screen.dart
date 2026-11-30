@@ -1,12 +1,15 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:intl/intl.dart';
+import '../../data/services_repository.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/models/maintenance_request.dart';
+import '../../core/models/payments.dart';
 import '../../core/models/rental.dart';
-import '../../services/api_service.dart';
-import '../dashboard/dashboard_screen.dart';
+import '../../data/payments_repository.dart';
 import '../services/service_request_screen.dart';
 import 'my_inspections_screen.dart';
 import 'my_leases_screen.dart';
@@ -23,6 +26,8 @@ class MyRentalScreen extends StatefulWidget {
 
 class _MyRentalScreenState extends State<MyRentalScreen> {
   List<MaintenanceRequest> _maintenanceRequests = [];
+  RentLedger? _ledger;
+  List<PaymentReceipt> _receipts = const [];
   bool _isLoading = true;
   late Rental _rental;
 
@@ -38,23 +43,39 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
   bool get _isDemoRental => rental.id == 'demo';
 
   Future<void> _loadRentalDetails() async {
-    // Skip Supabase queries for the fallback demo rental (not a valid UUID)
+    // Nothing to load for the demo rental (not a real lease)
     if (_isDemoRental) {
       setState(() => _isLoading = false);
       return;
     }
     setState(() => _isLoading = true);
+    final payments = PaymentsRepository.instance;
     try {
-      final requests = await ApiService.getMaintenanceRequests(rental.id);
-
+      final ledger = await payments.rent(rental.id);
+      final receipts = await payments.receipts(leaseId: rental.id);
+      if (!mounted) return;
       setState(() {
-        _maintenanceRequests = requests;
-        _isLoading = false;
+        _ledger = ledger;
+        _receipts = receipts;
+        if (rental.lease case final lease?) _rental = Rental.fromLease(lease, ledger);
       });
     } catch (e) {
-      debugPrint('Error loading rental details: $e');
-      setState(() => _isLoading = false);
+      debugPrint('Error loading rent: $e');
     }
+    try {
+      final requests = await ServicesRepository.instance.repairsFor(rental.id);
+      if (mounted) setState(() => _maintenanceRequests = requests);
+    } catch (e) {
+      debugPrint('Error loading repairs: $e');
+    }
+    if (mounted) setState(() => _isLoading = false);
+  }
+
+  Future<void> _recordPayment({String kind = 'rent'}) async {
+    final recorded = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => PayRentScreen(rental: rental, kind: kind)),
+    );
+    if (recorded == true && mounted) await _loadRentalDetails();
   }
 
   @override
@@ -82,6 +103,8 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
                           children: [
                             _buildPropertyHero(cs, l),
                             _buildRentStatusCard(cs, l),
+                            _buildRentMonths(cs, l),
+                            _buildReceipts(cs, l),
                             _buildQuickInfoGrid(cs, l),
                             _buildLeaseSummary(cs, l),
                             _buildInspectionsLink(context, cs),
@@ -122,10 +145,6 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
               ),
             ),
           ),
-          IconButton(
-            onPressed: () {},
-            icon: Icon(Icons.share_outlined, color: cs.onSurface),
-          ),
         ],
       ),
     );
@@ -157,8 +176,7 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Image.network(
-              imageUrl,
+            Image(image: CachedNetworkImageProvider(imageUrl),
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => Container(
                 color: cs.surfaceContainerHighest,
@@ -243,13 +261,7 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
   Widget _buildRentStatusCard(ColorScheme cs, AppLocalizations l) {
     final dueFormatted =
         DateFormat('MMM d, yyyy').format(rental.nextDueDate);
-    final daysUntilDue =
-        rental.nextDueDate.difference(DateTime.now()).inDays;
-    final dueLabel = rental.isPaid
-        ? 'PAID'
-        : daysUntilDue > 0
-            ? 'DUE IN $daysUntilDue DAYS'
-            : 'OVERDUE';
+    final dueLabel = l.tr('rentStatus_${rental.rentStatus}').toUpperCase();
 
     return Padding(
       padding: EdgeInsets.fromLTRB(16.w, 12.h, 16.w, 0.h),
@@ -332,20 +344,10 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
-                onPressed: () async {
-                  final paid = await Navigator.of(context).push<bool>(
-                    MaterialPageRoute(
-                      builder: (_) => PayRentScreen(rental: rental),
-                    ),
-                  );
-                  if (paid == true && mounted) {
-                    setState(() {
-                      _rental = rental.copyWith(isPaid: true);
-                    });
-                  }
-                },
-                icon: Icon(Icons.payments_outlined, size: 20.r),
-                label: Text(l.tr('payRentNow')),
+                key: const Key('record-rent'),
+                onPressed: _recordPayment,
+                icon: Icon(Icons.receipt_long_outlined, size: 20.r),
+                label: Text(l.tr('recordPayment')),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.white,
                   foregroundColor: AppColors.primary,
@@ -354,7 +356,7 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12.r),
                   ),
-                  textStyle: TextStyle(
+                  textStyle: GoogleFonts.poppins(
                     fontSize: 15.sp,
                     fontWeight: FontWeight.w700,
                   ),
@@ -363,6 +365,130 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  // ---------- Rent month by month ----------
+
+  (String, Color) _statusStyle(AppLocalizations l, String status) => switch (status) {
+        'paid' => (l.tr('rentStatus_paid'), AppColors.success),
+        'waiting' => (l.tr('rentStatus_waiting'), AppColors.primary),
+        'due' => (l.tr('rentStatus_due'), AppColors.warning),
+        'overdue' => (l.tr('rentStatus_overdue'), AppColors.error),
+        _ => (l.tr('rentStatus_upcoming'), AppColors.textMuted),
+      };
+
+  Widget _sectionTitle(ColorScheme cs, String title) => Padding(
+        padding: EdgeInsets.only(bottom: 10.h),
+        child: Text(title, style: TextStyle(color: cs.onSurface, fontSize: 18.sp, fontWeight: FontWeight.w700)),
+      );
+
+  Widget _buildRentMonths(ColorScheme cs, AppLocalizations l) {
+    final months = [...?_ledger?.months.reversed];
+    if (months.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16.w, 20.h, 16.w, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _sectionTitle(cs, l.tr('rentByMonth')),
+          Container(
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerLowest,
+              borderRadius: BorderRadius.circular(14.r),
+            ),
+            child: Column(
+              children: [
+                for (final m in months.take(12))
+                  ListTile(
+                    dense: true,
+                    title: Text(DateFormat.yMMMM().format(DateTime.parse('${m.period}-01'))),
+                    subtitle: Text([
+                      l.tr('rentMonthLine', {
+                        'due': DateFormat.yMMMd().format(m.dueDate),
+                        'paid': m.paid.toStringAsFixed(0),
+                        'rent': m.rent.toStringAsFixed(0),
+                      }),
+                      if ((m.invoiceNumber ?? '').isNotEmpty) m.invoiceNumber!,
+                    ].join(' · ')),
+                    trailing: Builder(builder: (_) {
+                      final (label, color) = _statusStyle(l, m.status);
+                      return Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w700, fontSize: 12.sp));
+                    }),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReceipts(ColorScheme cs, AppLocalizations l) {
+    final lease = rental.lease;
+    final depositOpen = lease != null && (lease.depositAmount ?? 0) > 0 && lease.depositStatus != 'paid';
+    final depositRecorded = _receipts.any((r) => r.kind == 'deposit' && r.status == 'submitted');
+    if (_receipts.isEmpty && !depositOpen) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16.w, 20.h, 16.w, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _sectionTitle(cs, l.tr('myPayments')),
+          for (final r in _receipts)
+            Container(
+              margin: EdgeInsets.only(bottom: 8.h),
+              padding: EdgeInsets.all(12.r),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLowest,
+                borderRadius: BorderRadius.circular(12.r),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(r.queued ? Icons.cloud_upload_outlined : Icons.receipt_long_outlined, color: AppColors.primary, size: 20.r),
+                  SizedBox(width: 10.w),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '\$${r.amount.toStringAsFixed(r.amount == r.amount.roundToDouble() ? 0 : 2)} · '
+                          '${r.kind == 'deposit' ? l.tr('securityDeposit') : (r.period == null ? l.tr('rent') : DateFormat.yMMMM().format(DateTime.parse('${r.period}-01')))}',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.sp),
+                        ),
+                        Text(
+                          [DateFormat.yMMMd().format(r.paidAt), if (r.method != null) r.method!, r.recipient].join(' · '),
+                          style: TextStyle(fontSize: 12.sp, color: cs.outline),
+                        ),
+                        if (r.status == 'rejected' && (r.rejectionReason ?? '').isNotEmpty)
+                          Text(r.rejectionReason!, style: TextStyle(fontSize: 12.sp, color: AppColors.error)),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    r.queued ? l.tr('receipt_queued') : l.tr('receipt_${r.status}'),
+                    style: TextStyle(
+                      fontSize: 12.sp,
+                      fontWeight: FontWeight.w700,
+                      color: switch (r.status) {
+                        'confirmed' => AppColors.success,
+                        'rejected' => AppColors.error,
+                        _ => AppColors.primary,
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (depositOpen && !depositRecorded)
+            OutlinedButton.icon(
+              onPressed: () => _recordPayment(kind: 'deposit'),
+              icon: const Icon(Icons.savings_outlined),
+              label: Text(l.tr('submitDeposit')),
+            ),
+        ],
       ),
     );
   }
@@ -486,7 +612,7 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
             ),
             child: Column(
               children: [
-                _buildLeaseRow(cs, l.tr('leaseTerm'), rental.leaseTerm),
+                _buildLeaseRow(cs, l.tr('leaseTerm'), int.tryParse(rental.leaseTerm) == null ? rental.leaseTerm : l.tr('nMonths', {'n': rental.leaseTerm})),
                 _leaseRowDivider(cs),
                 _buildLeaseRow(cs, l.tr('startDate'), startDate),
                 _leaseRowDivider(cs),
@@ -557,10 +683,10 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Inspections',
+                    Text(context.tr('Inspections'),
                         style: TextStyle(color: cs.onSurface, fontSize: 15.sp, fontWeight: FontWeight.w700)),
                     SizedBox(height: 2.h),
-                    Text('Reports and sign-off requests for your unit',
+                    Text(context.tr('Reports and sign-off requests for your unit'),
                         style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.sp)),
                   ],
                 ),
@@ -769,17 +895,22 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
     );
   }
 
-  // ---------- Cancel Rental ----------
+  // ---------- Ending the lease ----------
 
   Widget _buildCancelRental(ColorScheme cs, AppLocalizations l) {
+    final lease = rental.lease;
+    if (lease == null) return const SizedBox.shrink();
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: 20.w),
       child: SizedBox(
         width: double.infinity,
         child: OutlinedButton.icon(
-          onPressed: () => _showCancelConfirmation(),
-          icon: Icon(Icons.cancel_outlined, size: 18.r),
-          label: Text(l.tr('cancelRental')),
+          onPressed: () async {
+            await Navigator.of(context).push(MaterialPageRoute(builder: (_) => MyLeaseScreen(lease: lease)));
+            if (mounted) await _loadRentalDetails();
+          },
+          icon: Icon(Icons.event_busy_outlined, size: 18.r),
+          label: Text(l.tr('askToEndEarly')),
           style: OutlinedButton.styleFrom(
             foregroundColor: AppColors.error,
             side: const BorderSide(color: AppColors.error),
@@ -787,7 +918,7 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
               borderRadius: BorderRadius.circular(12.r),
             ),
             padding: EdgeInsets.symmetric(vertical: 14.h),
-            textStyle: TextStyle(
+            textStyle: GoogleFonts.poppins(
               fontSize: 14.sp,
               fontWeight: FontWeight.w600,
             ),
@@ -795,56 +926,5 @@ class _MyRentalScreenState extends State<MyRentalScreen> {
         ),
       ),
     );
-  }
-
-  void _showCancelConfirmation() {
-    final l = AppLocalizations.of(context);
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l.tr('cancelRental')),
-        content: Text(l.tr('cancelRentalConfirm')),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16.r)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text(l.tr('noKeepIt')),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _cancelRental();
-            },
-            child: Text(l.tr('yesCancel'), style: TextStyle(color: AppColors.error)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _cancelRental() async {
-    final l = AppLocalizations.of(context);
-    try {
-      await ApiService.cancelRental(rental.id);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(l.tr('rentalCancelled')),
-          backgroundColor: AppColors.primary,
-        ),
-      );
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const DashboardScreen()),
-        (route) => false,
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error: $e'),
-          backgroundColor: AppColors.error,
-        ),
-      );
-    }
   }
 }

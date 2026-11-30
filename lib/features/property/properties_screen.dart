@@ -1,10 +1,14 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import '../../core/widgets/save_heart.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/models/property.dart';
-import '../../services/api_service.dart';
+import '../../data/listings_repository.dart';
 import 'property_details_screen.dart';
 import 'property_filter_screen.dart';
+import 'package:salguri/core/l10n/app_localizations.dart';
+import '../../core/widgets/warning_badge.dart';
 
 class PropertiesScreen extends StatefulWidget {
   const PropertiesScreen({super.key});
@@ -34,7 +38,8 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
   Future<void> _loadProperties() async {
     setState(() => _isLoading = true);
     try {
-      final properties = await ApiService.getAllProperties();
+      final properties = (await ListingsRepository.instance.search(const ListingFilter(), 100)).value;
+      if (!mounted) return;
       setState(() {
         _allProperties = properties;
         _filtered = properties;
@@ -42,7 +47,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
       });
     } catch (e) {
       debugPrint('Error loading properties: $e');
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -85,7 +90,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
                   : _filtered.isEmpty
                       ? Center(
                           child: Text(
-                            'No properties found',
+                            context.tr('noPropertiesFound'),
                             style: TextStyle(color: cs.onSurfaceVariant, fontSize: 15.sp),
                           ),
                         )
@@ -118,7 +123,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
           ),
           Expanded(
             child: Text(
-              'PROPERTIES',
+              context.tr('propertiesTitle'),
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: cs.onSurface,
@@ -155,7 +160,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
         onChanged: _onSearch,
         style: TextStyle(fontSize: 15.sp, color: cs.onSurface),
         decoration: InputDecoration(
-          hintText: 'Search properties...',
+          hintText: context.tr('searchPropertiesHint'),
           hintStyle: TextStyle(color: cs.outline, fontSize: 15.sp),
           prefixIcon: Icon(Icons.search, color: cs.outline, size: 22.r),
           filled: true,
@@ -229,8 +234,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
                 SizedBox(
                   height: 180.h,
                   width: double.infinity,
-                  child: Image.network(
-                    property.images.isNotEmpty ? property.images.first : '',
+                  child: Image(image: CachedNetworkImageProvider(property.listImage ?? ''),
                     fit: BoxFit.cover,
                     errorBuilder: (_, _, _) => Container(
                       color: cs.surfaceContainerHighest,
@@ -249,6 +253,15 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
                     },
                   ),
                 ),
+                if (property.businessWarning?.isActive ?? false)
+                  Positioned(
+                    left: 10.w,
+                    bottom: 10.h,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(999)),
+                      child: AppWarningBadge(warning: property.businessWarning),
+                    ),
+                  ),
                 // Price badge
                 Positioned(
                   top: 12.h,
@@ -276,7 +289,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
                   child: Container(
                     padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 5.h),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFDCFCE7),
+                      color: AppColors.successSoft,
                       borderRadius: BorderRadius.circular(8.r),
                     ),
                     child: Text(
@@ -300,11 +313,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
                       color: Colors.black38,
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(
-                      Icons.favorite_border,
-                      color: AppColors.white,
-                      size: 18.r,
-                    ),
+                    child: SaveHeart(listingId: property.id, color: AppColors.white, size: 16),
                   ),
                 ),
               ],

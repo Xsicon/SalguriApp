@@ -1,11 +1,18 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/models/agent.dart';
 import '../../core/models/property.dart';
 import '../../core/models/service_category.dart';
-import '../../services/api_service.dart';
+import '../../data/listings_repository.dart';
+import '../../data/services_repository.dart';
+import '../property/properties_screen.dart';
 import '../property/property_details_screen.dart';
+import '../services/service_request_screen.dart';
+import 'search_map_screen.dart';
+import 'package:salguri/core/l10n/app_localizations.dart';
+import '../../core/widgets/warning_badge.dart';
 
 // ---------- Static data for categories ----------
 
@@ -48,6 +55,12 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
   List<ServiceCategory> _serviceCategories = [];
   bool _isLoading = true;
 
+  /// A promoted listing for the banner; none promoted, no banner.
+  Property? _featured;
+
+  /// {listings, for_rent, for_sale}, for the market card.
+  Map<String, dynamic>? _stats;
+
   static const _tabs = ['Properties', 'Commercial', 'Services'];
 
   @override
@@ -58,17 +71,20 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
 
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
+    final listings = ListingsRepository.instance;
     try {
-      final results = await Future.wait([
-        ApiService.getProperties(limit: 6),
-        ApiService.getTopAgents(limit: 5),
-        ApiService.getServiceCategories(popular: true),
-      ]);
+      // Each part on its own, so one that fails doesn't empty the others.
+      final recent = await listings.search(const ListingFilter(), 30);
+      final categories = await ServicesRepository.instance.categories(popular: true).catchError((_) => <ServiceCategory>[]);
+      final featured = await listings.featured(limit: 1).then((f) => f.value).catchError((_) => <Property>[]);
+      final stats = await listings.stats().then<Map<String, dynamic>?>((s) => s).catchError((_) => null);
       if (!mounted) return;
       setState(() {
-        _trendingProperties = results[0] as List<Property>;
-        _topAgents = results[1] as List<Agent>;
-        _serviceCategories = results[2] as List<ServiceCategory>;
+        _featured = featured.isEmpty ? null : featured.first;
+        _stats = stats;
+        _trendingProperties = recent.value.take(6).toList();
+        _topAgents = listings.agenciesIn(recent.value);
+        _serviceCategories = categories;
         _isLoading = false;
       });
     } catch (e) {
@@ -129,7 +145,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
             SizedBox(width: 10.w),
             Expanded(
               child: Text(
-                'Search properties, agents, or area',
+                context.tr('searchPropertiesAgentsArea'),
                 style: TextStyle(
                   color: cs.outline,
                   fontSize: 15.sp,
@@ -137,8 +153,12 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                 ),
               ),
             ),
-            Icon(Icons.tune_outlined, color: cs.outline, size: 20.r),
-            SizedBox(width: 14.w),
+            IconButton(
+              tooltip: context.tr('mapView'),
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SearchMapScreen())),
+              icon: Icon(Icons.map_outlined, color: AppColors.primary, size: 22.r),
+            ),
+            SizedBox(width: 4.w),
           ],
         ),
       ),
@@ -149,9 +169,13 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
 
   Widget _buildFeaturedBanner() {
     final cs = Theme.of(context).colorScheme;
+    final featured = _featured;
+    if (featured == null) return const SizedBox.shrink();
     return Padding(
       padding: EdgeInsets.fromLTRB(20.w, 8.h, 20.w, 0.h),
-      child: Container(
+      child: GestureDetector(
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PropertyDetailsScreen(property: featured))),
+        child: Container(
         height: 200.h,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(14.r),
@@ -167,8 +191,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Image.network(
-              'https://images.unsplash.com/photo-1545324418-cc1a3fa10c00?w=800',
+            Image(image: CachedNetworkImageProvider(featured.images.isEmpty ? '' : featured.images.first),
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => Container(
                 color: cs.surfaceContainerHighest,
@@ -210,7 +233,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                   borderRadius: BorderRadius.circular(6.r),
                 ),
                 child: Text(
-                  'FEATURED',
+                  context.tr('featuredBadge'),
                   style: TextStyle(
                     color: AppColors.white,
                     fontSize: 11.sp,
@@ -229,7 +252,9 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Pearl Towers',
+                    featured.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: AppColors.white,
                       fontSize: 22.sp,
@@ -242,7 +267,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                       Icon(Icons.location_on_outlined, color: AppColors.white60, size: 14.r),
                       SizedBox(width: 4.w),
                       Text(
-                        'Downtown, Mogadishu',
+                        featured.location,
                         style: TextStyle(
                           color: AppColors.white.withValues(alpha: 0.8),
                           fontSize: 13.sp,
@@ -253,7 +278,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                   ),
                   SizedBox(height: 6.h),
                   Text(
-                    'Luxury waterfront living with panoramic city views',
+                    featured.price,
                     style: TextStyle(
                       color: AppColors.white.withValues(alpha: 0.7),
                       fontSize: 12.sp,
@@ -265,6 +290,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -314,7 +340,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
     return Padding(
       padding: EdgeInsets.only(top: 18.h),
       child: SizedBox(
-        height: 90.h,
+        height: MediaQuery.textScalerOf(context).scale(90.h),
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           padding: EdgeInsets.symmetric(horizontal: 20.w),
@@ -370,6 +396,8 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
 
   Widget _buildMarketInsights() {
     final cs = Theme.of(context).colorScheme;
+    final stats = _stats;
+    if (stats == null) return const SizedBox.shrink();
     return Padding(
       padding: EdgeInsets.fromLTRB(20.w, 20.h, 20.w, 0.h),
       child: Column(
@@ -379,7 +407,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Market Insights',
+                context.tr('marketInsights'),
                 style: TextStyle(
                   color: cs.onSurface,
                   fontSize: 17.sp,
@@ -387,9 +415,9 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                 ),
               ),
               GestureDetector(
-                onTap: () {},
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PropertiesScreen())),
                 child: Text(
-                  'View All',
+                  context.tr('viewAllLink'),
                   style: TextStyle(
                     color: AppColors.primary,
                     fontSize: 13.sp,
@@ -421,7 +449,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                   width: 44.w,
                   height: 44.h,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEEF2FF),
+                    color: AppColors.primarySoft,
                     borderRadius: BorderRadius.circular(12.r),
                   ),
                   child: Center(
@@ -438,7 +466,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Property prices up 12% this quarter',
+                        context.tr('marketListingsCount', {'count': stats['listings'] ?? 0}),
                         style: TextStyle(
                           color: cs.onSurface,
                           fontSize: 14.sp,
@@ -447,7 +475,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                       ),
                       SizedBox(height: 4.h),
                       Text(
-                        'Mogadishu real estate market is trending upward',
+                        context.tr('marketRentSale', {'rent': stats['for_rent'] ?? 0, 'sale': stats['for_sale'] ?? 0}),
                         style: TextStyle(
                           color: cs.onSurfaceVariant,
                           fontSize: 12.sp,
@@ -479,7 +507,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Trending Now',
+                context.tr('trendingNow'),
                 style: TextStyle(
                   color: cs.onSurface,
                   fontSize: 17.sp,
@@ -487,9 +515,9 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                 ),
               ),
               GestureDetector(
-                onTap: () {},
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PropertiesScreen())),
                 child: Text(
-                  'SEE ALL',
+                  context.tr('seeAllCaps'),
                   style: TextStyle(
                     color: AppColors.primary,
                     fontSize: 13.sp,
@@ -516,14 +544,14 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
               padding: EdgeInsets.symmetric(vertical: 24.h),
               child: Center(
                 child: Text(
-                  'No trending properties',
+                  context.tr('noTrendingProperties'),
                   style: TextStyle(color: cs.onSurfaceVariant, fontSize: 14.sp),
                 ),
               ),
             )
           else
             SizedBox(
-              height: 270.h,
+              height: MediaQuery.textScalerOf(context).scale(270.h),
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: _trendingProperties.length,
@@ -571,8 +599,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
               SizedBox(
                 height: 140.h,
                 width: double.infinity,
-                child: Image.network(
-                  property.images.isNotEmpty ? property.images.first : '',
+                child: Image(image: CachedNetworkImageProvider(property.listImage ?? ''),
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) => Container(
                     color: cs.surfaceContainerHighest,
@@ -594,6 +621,15 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
                   },
                 ),
               ),
+              if (property.businessWarning?.isActive ?? false)
+                Positioned(
+                  left: 10.w,
+                  bottom: 10.h,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(999)),
+                    child: AppWarningBadge(warning: property.businessWarning),
+                  ),
+                ),
               Positioned(
                 top: 10.h,
                 right: 10.w,
@@ -726,7 +762,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Popular Services',
+            context.tr('popularServices'),
             style: TextStyle(
               color: cs.onSurface,
               fontSize: 17.sp,
@@ -748,7 +784,7 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
               final svc = _serviceCategories[index];
               final colorPair = colors[index % colors.length];
               return GestureDetector(
-                onTap: () {},
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ServiceRequestScreen())),
                 child: Container(
                   decoration: BoxDecoration(
                     color: cs.surface,
@@ -816,30 +852,18 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Top Rated Agents',
+                context.tr('topRatedAgents'),
                 style: TextStyle(
                   color: cs.onSurface,
                   fontSize: 17.sp,
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              GestureDetector(
-                onTap: () {},
-                child: Text(
-                  'SEE ALL',
-                  style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 13.sp,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-              ),
             ],
           ),
           SizedBox(height: 14.h),
           SizedBox(
-            height: 110.h,
+            height: MediaQuery.textScalerOf(context).scale(110.h),
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: _topAgents.length,
@@ -847,7 +871,6 @@ class _ExploreHubScreenState extends State<ExploreHubScreen> {
               itemBuilder: (context, index) {
                 final agent = _topAgents[index];
                 return GestureDetector(
-                  onTap: () {},
                   child: SizedBox(
                     width: 76.w,
                     child: Column(

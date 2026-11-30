@@ -1,15 +1,16 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_app_installations/firebase_app_installations.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show AuthChangeEvent;
 
+import 'notification_center.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:salguri_core/salguri_core.dart';
+
+import '../features/notifications/notifications_screen.dart';
 import '../main.dart' show navigatorKey;
-import 'api_service.dart';
-import 'supabase_service.dart';
 import 'unread_badge_controller.dart';
 
 /// Runs when a push arrives while the app is backgrounded or terminated.
@@ -17,27 +18,26 @@ import 'unread_badge_controller.dart';
 /// isolate that has no access to any app state built up in `main()`.
 @pragma('vm:entry-point')
 Future<void> pushBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp();
+  await Firebase.initializeApp(options: SalguriConfig.fromEnvironment(AppKind.customer).firebaseOptions);
 }
 
 /// Wires up Firebase Cloud Messaging: requests permission, registers this
-/// device's token with the backend (`ApiService.registerPushToken`, backed
-/// by the `push_tokens` table), and shows a local notification — with sound
-/// — for messages that arrive while the app is in the foreground (FCM does
-/// not surface a system notification for foreground messages on its own).
-/// Tapping a notification, in any app state, opens the inbox.
+/// device's Firebase Installation ID with the backend (`PUT
+/// /me/devices/current`, through salguri_core, at every sign-in and change),
+/// and shows a local notification — with sound — for messages that arrive
+/// while the app is in the foreground (FCM does not surface a system
+/// notification for foreground messages on its own). Tapping a notification,
+/// in any app state, opens the Notifications page.
 class PushService {
   PushService._();
 
   static final FlutterLocalNotificationsPlugin _local =
       FlutterLocalNotificationsPlugin();
 
-  static const _androidChannel = AndroidNotificationChannel(
-    'messages',
-    'Messages',
-    description: 'New chat messages',
-    importance: Importance.high,
-  );
+  static bool get _somali => Salguri.instance.language.value == 'so';
+
+  static String get _channelName => _somali ? 'Fariimaha' : 'Messages';
+  static String get _channelText => _somali ? 'Fariimaha cusub' : 'New chat messages';
 
   static bool _initialized = false;
 
@@ -45,20 +45,20 @@ class PushService {
     if (_initialized) return;
     _initialized = true;
 
-    await Firebase.initializeApp();
+    // Firebase itself was started by Salguri.start in main().
     FirebaseMessaging.onBackgroundMessage(pushBackgroundHandler);
 
     await _local
         .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>()
-        ?.createNotificationChannel(_androidChannel);
+        ?.createNotificationChannel(AndroidNotificationChannel('messages', _channelName, description: _channelText, importance: Importance.high));
 
     await _local.initialize(
       const InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
         iOS: DarwinInitializationSettings(),
       ),
-      onDidReceiveNotificationResponse: (response) => _openInbox(),
+      onDidReceiveNotificationResponse: (response) => _open(),
     );
 
     await FirebaseMessaging.instance.requestPermission(
@@ -68,41 +68,31 @@ class PushService {
     );
 
     FirebaseMessaging.onMessage.listen(_showForegroundNotification);
-    FirebaseMessaging.onMessageOpenedApp.listen((_) => _openInbox());
+    FirebaseMessaging.onMessageOpenedApp.listen((_) => _open());
 
     // App launched by tapping a notification while fully terminated.
     final initialMessage = await FirebaseMessaging.instance.getInitialMessage();
-    if (initialMessage != null) _openInbox();
+    if (initialMessage != null) unawaited(_open());
 
-    FirebaseMessaging.instance.onTokenRefresh.listen(_registerToken);
+    FirebaseMessaging.instance.onRegistered.listen(_sendId);
 
-    // Covers every sign-in path (login, signup, OTP, magic link) in one
-    // place rather than needing a call added at each one.
-    SupabaseService.client.auth.onAuthStateChange.listen((state) {
-      if (state.event == AuthChangeEvent.signedIn) {
-        unawaited(registerCurrentToken());
-      }
-    });
-
-    await registerCurrentToken();
-  }
-
-  /// Call after sign-in (and once at startup for an already-signed-in user)
-  /// so the backend knows which device to push to for this account.
-  static Future<void> registerCurrentToken() async {
-    if (!SupabaseService.isAuthenticated) return;
     try {
-      final token = await FirebaseMessaging.instance.getToken();
-      if (token != null) await _registerToken(token);
+      await FirebaseMessaging.instance.register();
+      // onRegistered fires only when Firebase first registers this install
+      // (or its id changes), not at every start: an app updated over an
+      // install that registered before never hears it again. Asking for the
+      // id directly makes sure the backend always has it.
+      await _sendId(await FirebaseInstallations.instance.getId());
     } catch (e) {
-      debugPrint('[push] token registration failed: $e');
+      debugPrint('[push] registration failed: $e');
     }
   }
 
-  static Future<void> _registerToken(String token) async {
+  /// salguri_core sends it with this device's registration now, and again
+  /// at every sign-in and whenever it comes back online.
+  static Future<void> _sendId(String id) async {
     try {
-      final platform = Platform.isIOS ? 'ios' : 'android';
-      await ApiService.registerPushToken(token, platform);
+      await Salguri.instance.registerPushToken(id);
     } catch (e) {
       debugPrint('[push] registerPushToken failed: $e');
     }
@@ -110,36 +100,46 @@ class PushService {
 
   static Future<void> _showForegroundNotification(RemoteMessage message) async {
     final notification = message.notification;
-    final title = notification?.title ?? message.data['title'] as String? ?? 'New message';
+    final title = notification?.title ?? message.data['title'] as String? ?? (_somali ? 'Fariin cusub' : 'New message');
     final body = notification?.body ?? message.data['body'] as String? ?? '';
     await _local.show(
       message.hashCode,
       title,
       body,
-      const NotificationDetails(
+      NotificationDetails(
         android: AndroidNotificationDetails(
           'messages',
-          'Messages',
-          channelDescription: 'New chat messages',
+          _channelName,
+          channelDescription: _channelText,
           importance: Importance.high,
           priority: Priority.high,
           // No explicit `sound:` override — plays the channel's default
           // (system) notification sound.
         ),
-        iOS: DarwinNotificationDetails(presentSound: true, presentAlert: true),
+        iOS: const DarwinNotificationDetails(presentSound: true, presentAlert: true),
       ),
     );
     unawaited(UnreadBadgeController.instance.refresh());
+    // The open app shows it at once: the list and the bell are read again.
+    unawaited(NotificationCenter.instance.refresh());
   }
 
-  static void _openInbox() {
+  /// A tap can start the app, so the navigator may not be there yet.
+  static Future<NavigatorState?> _navigator() async {
+    for (var i = 0; i < 20; i++) {
+      final nav = navigatorKey.currentState;
+      if (nav != null) return nav;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    return null;
+  }
+
+  /// The Notifications page lists what arrived and opens each one's screen.
+  static Future<void> _open() async {
     unawaited(UnreadBadgeController.instance.refresh());
-    final ctx = navigatorKey.currentContext;
-    if (ctx == null) return;
-    // The dashboard owns the Inbox tab internally; popping to root and
-    // letting the user tap Inbox is simpler than reaching into its private
-    // tab-index state from here. A future iteration can route to the exact
-    // conversation using `message.data['related_entity_id']`.
-    Navigator.of(ctx).popUntil((r) => r.isFirst);
+    final nav = await _navigator();
+    if (nav == null) return;
+    nav.popUntil((r) => r.isFirst);
+    unawaited(nav.push(MaterialPageRoute(builder: (_) => const NotificationsScreen())));
   }
 }

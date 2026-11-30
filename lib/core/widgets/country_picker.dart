@@ -1,3 +1,4 @@
+import '../../core/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../constants/app_colors.dart';
@@ -88,7 +89,7 @@ class _CountryPickerSheetState extends State<_CountryPickerSheet> {
           Padding(
             padding: EdgeInsets.symmetric(horizontal: 24.w, vertical: 8.h),
             child: Text(
-              'Select Country',
+              context.tr('Select Country'),
               style: TextStyle(
                 color: cs.onSurface,
                 fontSize: 18.sp,
@@ -104,7 +105,7 @@ class _CountryPickerSheetState extends State<_CountryPickerSheet> {
               onChanged: _onSearch,
               style: TextStyle(fontSize: 16.sp, color: cs.onSurface),
               decoration: InputDecoration(
-                hintText: 'Search country or code...',
+                hintText: context.tr('Search country or code...'),
                 hintStyle: TextStyle(color: cs.outline, fontSize: 15.sp),
                 prefixIcon: Icon(Icons.search, color: cs.outline, size: 22.r),
                 filled: true,

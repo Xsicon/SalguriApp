@@ -1,12 +1,21 @@
+import '../../data/chat_repository.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../core/utils/error_text.dart';
+import '../../core/models/quote.dart';
+import '../../data/services_repository.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
+import '../../core/models/review.dart';
 import '../../core/models/service_request.dart';
-import '../../services/api_service.dart';
+import '../../core/models/payments.dart';
+import '../../data/payments_repository.dart';
 import '../inbox/chat_detail_screen.dart';
+import 'pay_service_screen.dart';
 
 // ---------------------------------------------------------------------------
 // Tracking step model
@@ -53,10 +62,17 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
   late ServiceRequest _request;
   bool _isPolling = false;
 
+  Review? _myReview;
+  bool _loadingReview = false;
+  bool _submittingReview = false;
+  int _draftRating = 0;
+  final _reviewCommentController = TextEditingController();
+
   @override
   void initState() {
     super.initState();
     _request = widget.request;
+    if (_request.status == 'completed') _loadMyReview();
 
     _pulseController = AnimationController(
       vsync: this,
@@ -94,10 +110,82 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
     }
   }
 
+  List<Quote> _quotes = const [];
+  final Set<String> _answering = {};
+
+  Future<void> _loadQuotes() async {
+    try {
+      final quotes = await ServicesRepository.instance.quotesFor(_request.id);
+      if (mounted) setState(() => _quotes = quotes);
+    } catch (_) {
+      // Offline with no copy: the card waits for the next refresh.
+    }
+    _loadPayments();
+  }
+
+  List<PaymentReceipt> _payments = const [];
+
+  /// What the customer recorded paying the provider for this request.
+  Future<void> _loadPayments() async {
+    if (!_request.customerPays) return;
+    try {
+      final payments = await PaymentsRepository.instance.serviceReceipts(_request.id);
+      if (mounted) setState(() => _payments = payments);
+    } catch (_) {
+      // Offline with no copy: shown on the next refresh.
+    }
+  }
+
+  /// The price agreed by quote, to suggest when recording a payment.
+  double? get _agreedAmount => _quotes.where((q) => q.status == 'accepted').map((q) => q.total).firstOrNull;
+
+  Future<void> _recordPayment() async {
+    final recorded = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => PayServiceScreen(request: _request, agreedAmount: _agreedAmount)),
+    );
+    if (recorded == true) _loadPayments();
+  }
+
+  bool _retrying = false;
+
+  /// Nobody took it: look for a provider again.
+  Future<void> _retry() async {
+    setState(() => _retrying = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final updated = await ServicesRepository.instance.retry(_request.id);
+      if (!mounted) return;
+      setState(() => _request = updated);
+      _pollTimer?.cancel();
+      _startPolling();
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorText(e))));
+    } finally {
+      if (mounted) setState(() => _retrying = false);
+    }
+  }
+
+  Future<void> _answerQuote(Quote quote, bool accept) async {
+    setState(() => _answering.add(quote.id));
+    final messenger = ScaffoldMessenger.of(context);
+    final done = context.tr(accept ? 'quoteAcceptedDone' : 'quoteDeclinedDone');
+    try {
+      await ServicesRepository.instance.answerQuote(quote.id, accept: accept);
+      messenger.showSnackBar(SnackBar(content: Text(done)));
+      await _loadQuotes();
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorText(e))));
+    } finally {
+      if (mounted) setState(() => _answering.remove(quote.id));
+    }
+  }
+
   void _startPolling() {
     // Poll every 10 seconds for status updates
+    _loadQuotes();
     _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       _fetchLatestStatus();
+      _loadQuotes();
     });
   }
 
@@ -105,17 +193,23 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
     if (_isPolling || !mounted) return;
     _isPolling = true;
     try {
-      final updated = await ApiService.getServiceRequestById(_request.id);
+      final updated = await ServicesRepository.instance.requestById(_request.id);
       if (!mounted) return;
+      final justCompleted =
+          updated.status == 'completed' && _request.status != 'completed';
       if (updated.status != _request.status ||
+          updated.rawStatus != _request.rawStatus ||
+          updated.jobStatus != _request.jobStatus ||
+          updated.statusNote != _request.statusNote ||
           updated.etaMinutes != _request.etaMinutes ||
           updated.statusMessage != _request.statusMessage) {
         setState(() {
           _request = updated;
         });
       }
+      if (justCompleted) _loadMyReview();
       // Stop polling if terminal state
-      if (updated.status == 'completed' || updated.status == 'cancelled') {
+      if (updated.status == 'completed' || updated.status == 'cancelled' || updated.isUnmatched) {
         _pollTimer?.cancel();
       }
     } catch (e) {
@@ -130,7 +224,153 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
     _pollTimer?.cancel();
     _pulseController.dispose();
     _progressController.dispose();
+    _reviewCommentController.dispose();
     super.dispose();
+  }
+
+  // ---------- Rate this service ----------
+
+  Future<void> _loadMyReview() async {
+    setState(() => _loadingReview = true);
+    try {
+      final review = await ServicesRepository.instance.myReview(_request.id);
+      if (!mounted) return;
+      setState(() {
+        _myReview = review;
+        if (review != null) {
+          _draftRating = review.rating;
+          _reviewCommentController.text = review.comment ?? '';
+        }
+      });
+    } catch (e) {
+      debugPrint('Could not load review: $e');
+    } finally {
+      if (mounted) setState(() => _loadingReview = false);
+    }
+  }
+
+  Future<void> _submitReview() async {
+    if (_draftRating < 1 || _submittingReview) return;
+    setState(() => _submittingReview = true);
+    try {
+      final review = await ServicesRepository.instance.review(
+        _request.id,
+        rating: _draftRating,
+        comment: _reviewCommentController.text,
+      );
+      if (!mounted) return;
+      setState(() => _myReview = review);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.tr('svcThanksForRatingYourService'))),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(errorText(e))),
+      );
+    } finally {
+      if (mounted) setState(() => _submittingReview = false);
+    }
+  }
+
+  Widget _buildRatingCard(ColorScheme cs, AppLocalizations l) {
+    if (_loadingReview) {
+      return Container(
+        padding: EdgeInsets.all(18.r),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: cs.surface,
+          borderRadius: BorderRadius.circular(14.r),
+          border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
+        ),
+        child: CircularProgressIndicator(color: AppColors.primary),
+      );
+    }
+
+    final submitted = _myReview != null;
+    return Container(
+      padding: EdgeInsets.all(18.r),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(14.r),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
+        boxShadow: [
+          BoxShadow(
+            color: cs.shadow.withValues(alpha: 0.04),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            submitted
+                ? context.tr('You rated this service')
+                : 'How was ${_request.assignedAgentName ?? "your provider"}?',
+            style: TextStyle(color: cs.onSurface, fontSize: 15.sp, fontWeight: FontWeight.w700),
+          ),
+          SizedBox(height: 12.h),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(5, (i) {
+              final filled = i < _draftRating;
+              return IconButton(
+                onPressed: submitted
+                    ? null
+                    : () => setState(() => _draftRating = i + 1),
+                icon: Icon(
+                  filled ? Icons.star_rounded : Icons.star_outline_rounded,
+                  size: 32.r,
+                  color: const Color(0xFFF59E0B),
+                ),
+              );
+            }),
+          ),
+          if (!submitted) ...[
+            SizedBox(height: 4.h),
+            TextField(
+              controller: _reviewCommentController,
+              maxLines: 3,
+              decoration: InputDecoration(
+                hintText: context.tr('svcAddACommentOptional'),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12.r)),
+              ),
+            ),
+            SizedBox(height: 12.h),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _draftRating > 0 && !_submittingReview ? _submitReview : null,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  padding: EdgeInsets.symmetric(vertical: 13.h),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10.r)),
+                ),
+                child: _submittingReview
+                    ? SizedBox(
+                        width: 18.r,
+                        height: 18.r,
+                        child: const CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Text(context.tr('svcSubmitRating')),
+              ),
+            ),
+          ] else if (_myReview!.comment?.trim().isNotEmpty ?? false) ...[
+            SizedBox(height: 4.h),
+            Text(
+              _myReview!.comment!.trim(),
+              style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13.5.sp, height: 1.4),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   List<_TrackingStep> _steps(AppLocalizations l) {
@@ -208,11 +448,30 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
                 padding: EdgeInsets.fromLTRB(20.w, 8.h, 20.w, 24.h),
                 children: [
                   _buildStatusHeader(cs, l),
+                  if (_notice(l) case final notice?) ...[
+                    SizedBox(height: 16.h),
+                    notice,
+                  ],
                   SizedBox(height: 20.h),
                   _buildEtaCard(cs, l),
                   if (_request.hasAssignedAgent) ...[
                     SizedBox(height: 20.h),
                     _buildProviderCard(cs, l),
+                  ],
+                  for (final q in _quotes) ...[
+                    SizedBox(height: 20.h),
+                    _buildQuoteCard(cs, q),
+                  ],
+                  if (_request.customerPays &&
+                      _request.hasAssignedAgent &&
+                      const {'accepted', 'in_progress', 'completed'}.contains(_request.rawStatus)) ...[
+                    SizedBox(height: 20.h),
+                    _buildPaymentsCard(cs, l),
+                  ],
+                  if (_request.status == 'completed' &&
+                      _request.assignedAgentUserId != null) ...[
+                    SizedBox(height: 20.h),
+                    _buildRatingCard(cs, l),
                   ],
                   SizedBox(height: 24.h),
                   _buildTrackingTimeline(cs, l),
@@ -228,6 +487,215 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
     );
   }
 
+  // ---------- What the customer should know now ----------
+
+  /// A card for the states that need explaining: nobody took it (with
+  /// Try again), with the property manager, handled by the manager's own
+  /// staff, or the work paused waiting for parts or on hold.
+  Widget? _notice(AppLocalizations l) {
+    final r = _request;
+    if (r.isUnmatched) {
+      return _infoCard(
+        icon: Icons.search_off_rounded,
+        color: AppColors.warning,
+        title: l.tr('svcNoProviderTitle'),
+        body: l.tr('svcNoProviderBody'),
+        action: ElevatedButton.icon(
+          key: const Key('retry-request'),
+          onPressed: _retrying ? null : _retry,
+          icon: _retrying
+              ? SizedBox(width: 16.r, height: 16.r, child: const CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Icon(Icons.refresh_rounded),
+          label: Text(l.tr('tryAgain')),
+          style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+        ),
+      );
+    }
+    if (r.rawStatus == 'with_manager') {
+      return _infoCard(icon: Icons.apartment_rounded, color: AppColors.primary,
+          title: l.tr('svcWithManagerTitle'), body: l.tr('svcWithManagerBody', {'manager': r.assignedAgentName ?? ''}));
+    }
+    if (r.inHouse && r.rawStatus == 'accepted') {
+      return _infoCard(icon: Icons.handyman_outlined, color: AppColors.primary,
+          title: l.tr('svcInHouseTitle'), body: l.tr('svcInHouseBody', {'manager': r.assignedAgentName ?? ''}));
+    }
+    if (r.jobStatus == 'parts_needed' || r.jobStatus == 'on_hold') {
+      final note = r.statusNote?.trim() ?? '';
+      return _infoCard(
+        icon: r.jobStatus == 'parts_needed' ? Icons.build_circle_outlined : Icons.pause_circle_outline,
+        color: AppColors.warning,
+        title: l.tr(r.jobStatus == 'parts_needed' ? 'svcPartsNeededTitle' : 'svcOnHoldTitle'),
+        body: note.isEmpty ? l.tr('svcPausedBody') : note,
+      );
+    }
+    return null;
+  }
+
+  Widget _infoCard({required IconData icon, required Color color, required String title, required String body, Widget? action}) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: EdgeInsets.all(16.r),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14.r),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: color, size: 22.r),
+              SizedBox(width: 10.w),
+              Expanded(child: Text(title, style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w700, color: cs.onSurface))),
+            ],
+          ),
+          SizedBox(height: 8.h),
+          Text(body, style: TextStyle(fontSize: 13.sp, height: 1.4, color: cs.onSurfaceVariant)),
+          if (action != null) ...[SizedBox(height: 12.h), SizedBox(width: double.infinity, child: action)],
+        ],
+      ),
+    );
+  }
+
+  // ---------- Payments to the provider ----------
+
+  /// What the customer recorded paying the provider (outside Salguri), and
+  /// whether the provider confirmed it.
+  Widget _buildPaymentsCard(ColorScheme cs, AppLocalizations l) {
+    String money(double v) => '\$${v.toStringAsFixed(v == v.roundToDouble() ? 0 : 2)}';
+    return Container(
+      padding: EdgeInsets.all(16.r),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(16.r),
+        border: Border.all(color: cs.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(l.tr('svcPaymentsTitle'), style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w800, color: cs.onSurface)),
+          SizedBox(height: 6.h),
+          Text(l.tr('svcPaymentsBody'), style: TextStyle(fontSize: 12.5.sp, height: 1.4, color: cs.onSurfaceVariant)),
+          for (final p in _payments) ...[
+            SizedBox(height: 10.h),
+            Row(
+              children: [
+                Icon(Icons.receipt_long_outlined, size: 18.r, color: cs.onSurfaceVariant),
+                SizedBox(width: 8.w),
+                Expanded(
+                  child: Text('${money(p.amount)} · ${DateFormat.yMMMd().format(p.paidAt)}',
+                      style: TextStyle(fontSize: 13.sp, color: cs.onSurface)),
+                ),
+                Text(
+                  l.tr(p.queued ? 'receipt_queued' : 'receipt_${p.status}'),
+                  style: TextStyle(
+                    fontSize: 12.sp,
+                    fontWeight: FontWeight.w700,
+                    color: p.status == 'confirmed' ? AppColors.success : p.status == 'rejected' ? AppColors.error : cs.outline,
+                  ),
+                ),
+              ],
+            ),
+            if (p.status == 'rejected' && (p.rejectionReason ?? '').isNotEmpty)
+              Padding(
+                padding: EdgeInsets.only(left: 26.w, top: 2.h),
+                child: Text(p.rejectionReason!, style: TextStyle(fontSize: 12.sp, color: AppColors.error)),
+              ),
+          ],
+          SizedBox(height: 12.h),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: const Key('record-service-payment-open'),
+              onPressed: _recordPayment,
+              icon: const Icon(Icons.add_card_outlined),
+              label: Text(l.tr('recordPayment')),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------- Quotes ----------
+
+  Widget _buildQuoteCard(ColorScheme cs, Quote q) {
+    final busy = _answering.contains(q.id);
+    String money(double v) => '\$${v.toStringAsFixed(v == v.roundToDouble() ? 0 : 2)}';
+    return Container(
+      padding: EdgeInsets.all(16.r),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(16.r),
+        border: Border.all(color: q.open ? AppColors.primary : cs.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(context.tr('quoteFrom', {'business': q.businessName}),
+                    style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w800, color: cs.onSurface)),
+              ),
+              Text(context.tr('quote_${q.status}'),
+                  style: TextStyle(fontSize: 12.sp, fontWeight: FontWeight.w700, color: q.open ? AppColors.primary : cs.outline)),
+            ],
+          ),
+          SizedBox(height: 10.h),
+          for (final l in q.lines)
+            Padding(
+              padding: EdgeInsets.only(bottom: 4.h),
+              child: Row(
+                children: [
+                  Expanded(child: Text('${l.title} × ${l.quantity}', style: TextStyle(fontSize: 13.sp, color: cs.onSurface))),
+                  Text(money(l.total), style: TextStyle(fontSize: 13.sp, color: cs.onSurface)),
+                ],
+              ),
+            ),
+          Divider(color: cs.outlineVariant),
+          Row(
+            children: [
+              Expanded(child: Text(context.tr('quoteTotal'), style: TextStyle(fontSize: 14.sp, fontWeight: FontWeight.w800))),
+              Text(money(q.total), style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w800, color: AppColors.primary)),
+            ],
+          ),
+          if ((q.message ?? '').isNotEmpty) ...[
+            SizedBox(height: 8.h),
+            Text(q.message!, style: TextStyle(fontSize: 12.5.sp, color: cs.onSurfaceVariant)),
+          ],
+          if (q.open) ...[
+            SizedBox(height: 6.h),
+            Text(context.tr('quoteValidUntil', {'date': DateFormat.yMMMd().format(q.validUntil)}),
+                style: TextStyle(fontSize: 11.5.sp, color: cs.outline)),
+            SizedBox(height: 12.h),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: busy ? null : () => _answerQuote(q, false),
+                    style: OutlinedButton.styleFrom(foregroundColor: AppColors.error),
+                    child: Text(context.tr('decline')),
+                  ),
+                ),
+                SizedBox(width: 10.w),
+                Expanded(
+                  child: ElevatedButton(
+                    key: Key('accept-quote-${q.id}'),
+                    onPressed: busy ? null : () => _answerQuote(q, true),
+                    style: ElevatedButton.styleFrom(backgroundColor: AppColors.success, foregroundColor: Colors.white),
+                    child: Text(context.tr('accept')),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   // ---------- Status Header ----------
 
   Widget _buildStatusHeader(ColorScheme cs, AppLocalizations l) {
@@ -238,7 +706,7 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
             title: l.tr('cancelled'),
             subtitle: _request.statusMessage.isNotEmpty
                 ? _request.statusMessage
-                : 'Request cancelled',
+                : context.tr('Request cancelled'),
             icon: Icons.cancel_outlined,
           )
         : steps[stepIndex];
@@ -474,7 +942,7 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
     if (agentUserId == null || agentName == null) return;
 
     try {
-      final conversation = await ApiService.getOrCreateConversation(
+      final conversation = await ChatRepository.instance.getOrCreateConversation(
         otherUserId: agentUserId,
         otherDisplayName: agentName,
         otherAvatarUrl: _request.assignedAgentAvatarUrl,
@@ -487,13 +955,14 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
             conversationId: conversation.id,
             name: agentName,
             avatarUrl: _request.assignedAgentAvatarUrl,
+            otherUserId: agentUserId,
           ),
         ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to open chat: $e'), backgroundColor: Colors.red),
+        SnackBar(content: Text(errorText(e)), backgroundColor: Colors.red),
       );
     }
   }
@@ -501,10 +970,8 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
   Future<void> _makeCall() async {
     final phone = _request.assignedAgentPhone;
     if (phone == null) return;
-    final uri = Uri(scheme: 'tel', path: phone);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
-    }
+    // Straight to the dialler (asking first fails on some Android versions).
+    await launchUrl(Uri(scheme: 'tel', path: phone));
   }
 
   // ---------- Provider Card ----------
@@ -548,7 +1015,7 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
                 width: 52.w,
                 height: 52.h,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFEF3C7),
+                  color: AppColors.accentSoft,
                   shape: BoxShape.circle,
                   border: Border.all(
                     color: AppColors.primary.withValues(alpha: 0.1),
@@ -634,7 +1101,7 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
                       borderRadius: BorderRadius.circular(10.r),
                     ),
                     padding: EdgeInsets.symmetric(vertical: 11.h),
-                    textStyle: TextStyle(
+                    textStyle: GoogleFonts.poppins(
                         fontSize: 13.sp, fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -655,7 +1122,7 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
                       borderRadius: BorderRadius.circular(10.r),
                     ),
                     padding: EdgeInsets.symmetric(vertical: 11.h),
-                    textStyle: TextStyle(
+                    textStyle: GoogleFonts.poppins(
                         fontSize: 13.sp, fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -954,13 +1421,14 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
                   borderRadius: BorderRadius.circular(12.r),
                 ),
                 padding: EdgeInsets.symmetric(vertical: 15.h),
-                textStyle: TextStyle(
+                textStyle: GoogleFonts.poppins(
                     fontSize: 14.sp, fontWeight: FontWeight.w700),
               ),
               child: Text(l.tr('back')),
             ),
           ),
-          if (!isTerminal) ...[
+          // Cancelling is possible until the work itself starts.
+          if (!isTerminal && _request.canCancel) ...[
             SizedBox(width: 12.w),
             Expanded(
               child: ElevatedButton(
@@ -975,7 +1443,7 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
                     borderRadius: BorderRadius.circular(12.r),
                   ),
                   padding: EdgeInsets.symmetric(vertical: 15.h),
-                  textStyle: TextStyle(
+                  textStyle: GoogleFonts.poppins(
                       fontSize: 14.sp, fontWeight: FontWeight.w700),
                 ),
                 child: Text(l.tr('cancelRequest')),
@@ -1024,27 +1492,9 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
             onPressed: () async {
               Navigator.of(ctx).pop();
               try {
-                await ApiService.updateServiceRequestStatus(
-                  _request.id,
-                  'cancelled',
-                  statusMessage: 'Cancelled by user',
-                );
+                final updated = await ServicesRepository.instance.cancel(_request.id, reason: l.tr('svcCancelledByYou'));
                 if (!mounted) return;
-                setState(() {
-                  _request = ServiceRequest(
-                    id: _request.id,
-                    userId: _request.userId,
-                    requestNumber: _request.requestNumber,
-                    category: _request.category,
-                    categoryName: _request.categoryName,
-                    status: 'cancelled',
-                    statusMessage: 'Cancelled by user',
-                    etaMinutes: _request.etaMinutes,
-                    description: _request.description,
-                    scheduledTime: _request.scheduledTime,
-                    createdAt: _request.createdAt,
-                  );
-                });
+                setState(() => _request = updated);
                 _pollTimer?.cancel();
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
@@ -1056,7 +1506,7 @@ class _ServiceTrackingScreenState extends State<ServiceTrackingScreen>
                 if (!mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text('${l.tr('failedToCancel')} $e'),
+                    content: Text(errorText(e)),
                     backgroundColor: const Color(0xFFEF4444),
                   ),
                 );

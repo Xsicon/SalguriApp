@@ -1,11 +1,12 @@
+import '../../data/chat_repository.dart';
+import 'package:salguri_core/salguri_core.dart';
+import 'dart:async';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/models/conversation.dart';
-import '../../services/api_service.dart';
-import '../../services/supabase_service.dart';
 import 'chat_detail_screen.dart';
 
 class InboxScreen extends StatefulWidget {
@@ -23,9 +24,9 @@ class _InboxScreenState extends State<InboxScreen> {
 
   List<Conversation> _conversations = [];
   bool _isLoading = true;
-  RealtimeChannel? _realtimeChannel;
+  Timer? _poll;
 
-  String get _currentUserId => SupabaseService.currentUser?.id ?? '';
+  String get _currentUserId => Salguri.instance.account?.uid ?? '';
 
   @override
   void initState() {
@@ -37,9 +38,7 @@ class _InboxScreenState extends State<InboxScreen> {
   @override
   void dispose() {
     _searchController.dispose();
-    if (_realtimeChannel != null) {
-      SupabaseService.unsubscribeChannel(_realtimeChannel!);
-    }
+    _poll?.cancel();
     super.dispose();
   }
 
@@ -47,8 +46,7 @@ class _InboxScreenState extends State<InboxScreen> {
 
   Future<void> _loadConversations() async {
     try {
-      debugPrint('Loading conversations... userId=${SupabaseService.currentUser?.id}');
-      final convs = await ApiService.getConversations();
+      final convs = await ChatRepository.instance.getConversations();
       debugPrint('Loaded ${convs.length} conversations');
       if (mounted) {
         setState(() {
@@ -69,13 +67,12 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   void _subscribeToUpdates() {
-    _realtimeChannel = SupabaseService.subscribeToConversations(() {
-      _loadConversations();
-    });
+    // New messages show within a few seconds; offline, the last copy stays.
+    _poll = Timer.periodic(const Duration(seconds: 15), (_) => _loadConversations());
   }
 
   Future<void> _openNewChat() async {
-    final users = await ApiService.getUsers();
+    final users = await ChatRepository.instance.businessesToContact();
     if (!mounted) return;
 
     showModalBottomSheet(
@@ -241,7 +238,7 @@ class _InboxScreenState extends State<InboxScreen> {
     final filters = [l.tr('all'), l.tr('agents'), l.tr('landlords'), l.tr('providers')];
     final filterKeys = ['All', 'Agents', 'Landlords', 'Providers'];
     return SizedBox(
-      height: 44.h,
+      height: MediaQuery.textScalerOf(context).scale(44.h),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.symmetric(horizontal: 16.w),
@@ -308,7 +305,7 @@ class _InboxScreenState extends State<InboxScreen> {
             ),
             SizedBox(height: 4.h),
             Text(
-              'User: ${SupabaseService.currentUser?.id ?? l.tr('notLoggedIn')}',
+              'User: ${Salguri.instance.account?.uid ?? l.tr('notLoggedIn')}',
               style: TextStyle(color: cs.outline, fontSize: 11.sp),
             ),
           ],
@@ -353,6 +350,9 @@ class _InboxScreenState extends State<InboxScreen> {
               conversationId: conv.id,
               name: other?.displayName ?? 'Unknown',
               avatarUrl: other?.avatarUrl,
+              otherUserId: conv.isGroup ? null : other?.userId,
+              group: conv.isGroup,
+              warning: conv.isGroup ? null : other?.warning,
             ),
           ),
         );
@@ -374,7 +374,7 @@ class _InboxScreenState extends State<InboxScreen> {
                 if (other?.avatarUrl != null)
                   CircleAvatar(
                     radius: 28.r,
-                    backgroundImage: NetworkImage(other!.avatarUrl!),
+                    backgroundImage: CachedNetworkImageProvider(other!.avatarUrl!),
                     backgroundColor: cs.surfaceContainerHighest,
                   )
                 else
@@ -545,7 +545,7 @@ class _UserPickerSheetState extends State<_UserPickerSheet> {
               child: TextField(
                 controller: _searchCtrl,
                 decoration: InputDecoration(
-                  hintText: 'Search people…',
+                  hintText: context.tr('searchPeople'),
                   prefixIcon: Icon(Icons.search, size: 20.r),
                   isDense: true,
                   filled: true,
@@ -574,7 +574,7 @@ class _UserPickerSheetState extends State<_UserPickerSheet> {
             Expanded(
               child: Center(
                 child: Text(
-                  'No matches for your search',
+                  context.tr('noSearchMatches'),
                   style: TextStyle(color: cs.onSurfaceVariant),
                 ),
               ),
@@ -593,7 +593,7 @@ class _UserPickerSheetState extends State<_UserPickerSheet> {
                     leading: CircleAvatar(
                       radius: 24.r,
                       backgroundImage:
-                          avatarUrl != null ? NetworkImage(avatarUrl) : null,
+                          avatarUrl != null ? CachedNetworkImageProvider(avatarUrl) : null,
                       backgroundColor: cs.surfaceContainerHighest,
                       child: avatarUrl == null
                           ? Text(

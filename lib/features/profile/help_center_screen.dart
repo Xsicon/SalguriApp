@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
+import '../support/support_entry.dart';
 
 class HelpCenterScreen extends StatefulWidget {
   const HelpCenterScreen({super.key});
@@ -13,6 +16,19 @@ class HelpCenterScreen extends StatefulWidget {
 class _HelpCenterScreenState extends State<HelpCenterScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  bool _startingChat = false;
+
+  /// The support centre: live chat with a representative while one is
+  /// online, or a support request; earlier conversations below.
+  Future<void> _startLiveChat() async {
+    if (_startingChat) return;
+    setState(() => _startingChat = true);
+    try {
+      await openSupportCenter(context);
+    } finally {
+      if (mounted) setState(() => _startingChat = false);
+    }
+  }
 
   List<_FaqCategory> _faqCategories(AppLocalizations l) => [
         _FaqCategory(
@@ -48,24 +64,6 @@ class _HelpCenterScreenState extends State<HelpCenterScreen> {
             _FaqItem(
               question: l.tr('canRenewLease'),
               answer: l.tr('ansRenewLease'),
-            ),
-          ],
-        ),
-        _FaqCategory(
-          icon: Icons.real_estate_agent_outlined,
-          title: l.tr('listingProperty'),
-          faqs: [
-            _FaqItem(
-              question: l.tr('howListProperty'),
-              answer: l.tr('ansListProperty'),
-            ),
-            _FaqItem(
-              question: l.tr('howLongToGoLive'),
-              answer: l.tr('ansHowLongToGoLive'),
-            ),
-            _FaqItem(
-              question: l.tr('canEditListing'),
-              answer: l.tr('ansCanEditListing'),
             ),
           ],
         ),
@@ -310,17 +308,17 @@ class _HelpCenterScreenState extends State<HelpCenterScreen> {
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () {},
+                  onPressed: () => launchUrl(Uri.parse('https://salguri.com/contact'), mode: LaunchMode.externalApplication),
                   icon: Icon(Icons.email_outlined, size: 18.r),
                   label: Text(l.tr('emailUs')),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AppColors.primary,
-                    side: const BorderSide(color: AppColors.primarySoft),
+                    side: BorderSide(color: AppColors.primarySoft),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10.r),
                     ),
                     padding: EdgeInsets.symmetric(vertical: 12.h),
-                    textStyle: TextStyle(
+                    textStyle: GoogleFonts.poppins(
                       fontSize: 13.sp,
                       fontWeight: FontWeight.w600,
                     ),
@@ -330,8 +328,17 @@ class _HelpCenterScreenState extends State<HelpCenterScreen> {
               SizedBox(width: 12.w),
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: () {},
-                  icon: Icon(Icons.chat_outlined, size: 18.r),
+                  onPressed: _startingChat ? null : _startLiveChat,
+                  icon: _startingChat
+                      ? SizedBox(
+                          width: 16.r,
+                          height: 16.r,
+                          child: const CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.white,
+                          ),
+                        )
+                      : Icon(Icons.chat_outlined, size: 18.r),
                   label: Text(l.tr('liveChat')),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
@@ -341,7 +348,7 @@ class _HelpCenterScreenState extends State<HelpCenterScreen> {
                       borderRadius: BorderRadius.circular(10.r),
                     ),
                     padding: EdgeInsets.symmetric(vertical: 12.h),
-                    textStyle: TextStyle(
+                    textStyle: GoogleFonts.poppins(
                       fontSize: 13.sp,
                       fontWeight: FontWeight.w600,
                     ),

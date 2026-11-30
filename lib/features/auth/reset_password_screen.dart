@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
-import '../../services/api_service.dart';
+import 'package:salguri_core/salguri_core.dart';
+
+import '../../core/l10n/app_localizations.dart';
+import '../../core/utils/error_text.dart';
+import '../../core/utils/validators.dart';
 
 /// Step 3 (final) of "Forgot Password" — just the new password + confirm
 /// fields. Reached only after VerifyResetCodeScreen has already confirmed
@@ -42,22 +47,14 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
     setState(() => _isLoading = true);
     try {
-      await ApiService.confirmPasswordReset(
-        resetToken: widget.resetToken,
-        newPassword: _passwordController.text,
-      );
+      await Salguri.instance.auth.completeReset(widget.resetToken, _passwordController.text);
       if (!mounted) return;
+      final done = AppLocalizations.of(context).tr('passwordResetDone');
       Navigator.of(context).popUntil((route) => route.isFirst);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Password reset successfully. Please log in.'),
-        ),
-      );
+      SalguriToast.success(context, done);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString())),
-      );
+      SalguriToast.error(context, errorText(e));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -72,7 +69,6 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         child: Column(
           children: [
             _buildAppBar(),
-            Divider(height: 1, color: cs.surfaceContainerHighest),
             Expanded(
               child: SingleChildScrollView(
                 child: Padding(
@@ -104,10 +100,11 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
   // ---------- App Bar ----------
 
+  /// Only Back and the language: the page's large heading is its title.
   Widget _buildAppBar() {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 4.w, vertical: 4.h),
+      padding: EdgeInsets.fromLTRB(4.w, 4.h, 16.w, 4.h),
       child: Row(
         children: [
           IconButton(
@@ -115,19 +112,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
             icon: Icon(Icons.arrow_back, color: cs.onSurface),
             iconSize: 24.r,
           ),
-          Expanded(
-            child: Text(
-              'RESET PASSWORD',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: cs.onSurface,
-                fontSize: 18.sp,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
-          SizedBox(width: 48.w),
+          const Spacer(),
+          const LanguageButton(color: AppColors.primary),
         ],
       ),
     );
@@ -162,7 +148,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     final cs = Theme.of(context).colorScheme;
     return Center(
       child: Text(
-        'Set New Password',
+        AppLocalizations.of(context).tr('setNewPassword'),
         style: TextStyle(
           color: cs.onSurface,
           fontSize: 22.sp,
@@ -178,7 +164,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     final cs = Theme.of(context).colorScheme;
     return Center(
       child: Text(
-        'Code verified. Choose a new password for\n${widget.email}.',
+        AppLocalizations.of(context).tr('newPasswordSubtitle', {'email': widget.email}),
         textAlign: TextAlign.center,
         style: TextStyle(
           color: cs.onSurfaceVariant,
@@ -199,36 +185,33 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'New Password',
+            AppLocalizations.of(context).tr('newPassword'),
             style: TextStyle(
               color: cs.onSurface,
-              fontSize: 14.sp,
+              fontSize: 12.5.sp,
               fontWeight: FontWeight.w600,
             ),
           ),
-          SizedBox(height: 8.h),
+          SizedBox(height: 6.h),
           _buildPasswordField(
             controller: _passwordController,
             obscure: _obscurePassword,
             onToggle: () =>
                 setState(() => _obscurePassword = !_obscurePassword),
             validator: (v) {
-              if (v == null || v.length < 6) {
-                return 'Password must be at least 6 characters';
-              }
-              return null;
+              return isStrongPassword(v) ? null : AppLocalizations.of(context).tr('passwordMinLength');
             },
           ),
-          SizedBox(height: 20.h),
+          SizedBox(height: 14.h),
           Text(
-            'Confirm New Password',
+            AppLocalizations.of(context).tr('confirmNewPassword'),
             style: TextStyle(
               color: cs.onSurface,
-              fontSize: 14.sp,
+              fontSize: 12.5.sp,
               fontWeight: FontWeight.w600,
             ),
           ),
-          SizedBox(height: 8.h),
+          SizedBox(height: 6.h),
           _buildPasswordField(
             controller: _confirmPasswordController,
             obscure: _obscureConfirmPassword,
@@ -236,7 +219,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                 () => _obscureConfirmPassword = !_obscureConfirmPassword),
             validator: (v) {
               if (v != _passwordController.text) {
-                return 'Passwords do not match';
+                return AppLocalizations.of(context).tr('passwordsNoMatch');
               }
               return null;
             },
@@ -257,7 +240,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       controller: controller,
       obscureText: obscure,
       validator: validator,
-      style: TextStyle(fontSize: 16.sp, color: cs.onSurface),
+      style: TextStyle(fontSize: 14.sp, color: cs.onSurface),
       decoration: _inputDecoration('').copyWith(
         hintText: '•' * 8,
         suffixIcon: GestureDetector(
@@ -269,12 +252,11 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                   ? Icons.visibility_outlined
                   : Icons.visibility_off_outlined,
               color: cs.outline,
-              size: 22.r,
+              size: 20.r,
             ),
           ),
         ),
-        suffixIconConstraints:
-            BoxConstraints(minWidth: 40.w, minHeight: 40.h),
+        suffixIconConstraints: BoxConstraints(minWidth: 36.w, minHeight: 32.h),
       ),
     );
   }
@@ -294,7 +276,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12.r)),
           elevation: 4,
           shadowColor: AppColors.primary.withValues(alpha: 0.3),
-          textStyle: TextStyle(fontSize: 16.sp, fontWeight: FontWeight.w700, letterSpacing: 1),
+          textStyle: GoogleFonts.poppins(fontSize: 16.sp, fontWeight: FontWeight.w700, letterSpacing: 1),
         ),
         child: _isLoading
             ? SizedBox(
@@ -302,7 +284,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                 height: 24.h,
                 child: const CircularProgressIndicator(color: AppColors.white, strokeWidth: 2.5),
               )
-            : const Text('RESET PASSWORD'),
+            : Text(AppLocalizations.of(context).tr('saveNewPassword')),
       ),
     );
   }
@@ -313,10 +295,11 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     final cs = Theme.of(context).colorScheme;
     return InputDecoration(
       hintText: hint,
-      hintStyle: TextStyle(color: cs.outline, fontSize: 16.sp, fontWeight: FontWeight.w400),
+      hintStyle: TextStyle(color: cs.outline, fontSize: 14.sp, fontWeight: FontWeight.w400),
       filled: true,
       fillColor: cs.surface,
-      contentPadding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 16.h),
+      isDense: true,
+      contentPadding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 11.h),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12.r),
         borderSide: BorderSide(color: cs.outlineVariant),

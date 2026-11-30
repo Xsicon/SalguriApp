@@ -1,17 +1,25 @@
+import '../offers/make_offer_sheet.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import '../../core/widgets/photo_viewer.dart';
+import '../../core/widgets/warning_badge.dart';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:latlong2/latlong.dart';
+import '../../data/payments_repository.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/models/property.dart';
-import '../../services/api_service.dart';
-// import '../../services/supabase_service.dart'; // Disabled – landlord feature
+import '../../core/utils/error_text.dart';
+import '../../data/listings_repository.dart';
 import 'contact_agent_screen.dart';
 // import 'edit_property_screen.dart'; // Disabled – landlord feature
 import 'schedule_showing_screen.dart';
 import 'submit_application_screen.dart';
+import 'package:salguri/core/l10n/app_localizations.dart';
 
 class PropertyDetailsScreen extends StatefulWidget {
   final Property property;
@@ -28,25 +36,39 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
   bool _isSaved = false;
   bool _isRented = false;
 
-  Property get p => widget.property;
+  /// The full listing, once loaded; until then what the list already had.
+  Property? _full;
+
+  Property get p => _full ?? widget.property;
 
   @override
   void initState() {
     super.initState();
+    _loadDetails();
     _checkSaved();
     _checkRented();
   }
 
+  Future<void> _loadDetails() async {
+    try {
+      final details = await ListingsRepository.instance.details(widget.property.id);
+      if (mounted) setState(() => _full = details.value);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorText(e))));
+    }
+  }
+
   Future<void> _checkSaved() async {
     try {
-      final saved = await ApiService.isPropertySaved(p.id);
+      final saved = await ListingsRepository.instance.isSaved(widget.property.id);
       if (mounted) setState(() => _isSaved = saved);
     } catch (_) {}
   }
 
   Future<void> _checkRented() async {
     try {
-      final rental = await ApiService.getActiveRental();
+      final rental = await PaymentsRepository.instance.activeRental();
       if (mounted && rental != null && rental.propertyId == p.id) {
         setState(() => _isRented = true);
       }
@@ -55,16 +77,17 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
 
   Future<void> _toggleSave() async {
     try {
+      // Queued: it goes through even offline.
       if (_isSaved) {
-        await ApiService.unsaveItem(p.id);
+        await ListingsRepository.instance.unsave(p.id);
       } else {
-        await ApiService.saveItem(propertyId: p.id);
+        await ListingsRepository.instance.save(p.id);
       }
       if (mounted) setState(() => _isSaved = !_isSaved);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed: $e')),
+        SnackBar(content: Text(errorText(e))),
       );
     }
   }
@@ -93,7 +116,8 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                     SliverToBoxAdapter(child: _buildDescription()),
                     SliverToBoxAdapter(child: _buildAmenities()),
                     SliverToBoxAdapter(child: _buildAgentCard()),
-                    SliverToBoxAdapter(child: _buildLocationMap()),
+                    // The map only for a listing pinned by its business.
+                    if (p.hasLocation) SliverToBoxAdapter(child: _buildLocationMap()),
                     SliverToBoxAdapter(child: SizedBox(height: 16.h)),
                   ],
                 ),
@@ -140,9 +164,11 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
             onPageChanged: (index) {
               setState(() => _currentImageIndex = index);
             },
+            // Tap opens the photos full screen, to zoom in.
             itemBuilder: (context, index) {
-              return Image.network(
-                p.images[index],
+              return GestureDetector(
+                onTap: () => showPhotoViewer(context, p.images, initialIndex: index),
+                child: Image(image: CachedNetworkImageProvider(p.images[index]),
                 fit: BoxFit.cover,
                 width: double.infinity,
                 errorBuilder: (_, _, _) => Container(
@@ -166,17 +192,9 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                     ),
                   );
                 },
+              ),
               );
             },
-          ),
-        ),
-        // Share button
-        Positioned(
-          top: MediaQuery.of(context).padding.top + 8.h,
-          right: 56.w,
-          child: _buildCircleButton(
-            icon: Icons.share_outlined,
-            onTap: () {},
           ),
         ),
         // Favorite button
@@ -294,24 +312,27 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                 ),
               ),
               const Spacer(),
-              Icon(Icons.star, color: const Color(0xFFF59E0B), size: 18.r),
-              SizedBox(width: 4.w),
-              Text(
-                p.rating.toString(),
-                style: TextStyle(
-                  color: cs.onSurface,
-                  fontSize: 15.sp,
-                  fontWeight: FontWeight.w700,
+              // Listings have no reviews of their own; shown only when there are some.
+              if (p.reviews > 0) ...[
+                Icon(Icons.star, color: const Color(0xFFF59E0B), size: 18.r),
+                SizedBox(width: 4.w),
+                Text(
+                  p.rating.toString(),
+                  style: TextStyle(
+                    color: cs.onSurface,
+                    fontSize: 15.sp,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-              SizedBox(width: 4.w),
-              Text(
-                '(${p.reviews} reviews)',
-                style: TextStyle(
-                  color: cs.onSurfaceVariant,
-                  fontSize: 13.sp,
+                SizedBox(width: 4.w),
+                Text(
+                  '(${p.reviews} reviews)',
+                  style: TextStyle(
+                    color: cs.onSurfaceVariant,
+                    fontSize: 13.sp,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
           SizedBox(height: 12.h),
@@ -387,13 +408,13 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
         ),
         child: Row(
           children: [
-            _buildSpecItem(Icons.bed_outlined, '${p.beds}', 'Beds'),
+            _buildSpecItem(Icons.bed_outlined, '${p.beds}', context.tr('beds')),
             _buildSpecDivider(),
-            _buildSpecItem(Icons.bathtub_outlined, '${p.baths}', 'Baths'),
+            _buildSpecItem(Icons.bathtub_outlined, '${p.baths}', context.tr('baths')),
             _buildSpecDivider(),
-            _buildSpecItem(Icons.square_foot_outlined, '${p.sqft}', 'Sq Ft'),
+            _buildSpecItem(Icons.square_foot_outlined, '${p.sqft}', context.tr('sqFt')),
             _buildSpecDivider(),
-            _buildSpecItem(Icons.calendar_today_outlined, '${p.yearBuilt}', 'Built'),
+            _buildSpecItem(Icons.calendar_today_outlined, p.yearBuilt > 0 ? '${p.yearBuilt}' : '—', context.tr('built')),
           ],
         ),
       ),
@@ -471,7 +492,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Monthly Payment Estimate',
+                    context.tr('monthlyPaymentEstimate'),
                     style: TextStyle(
                       color: cs.onSurface,
                       fontSize: 14.sp,
@@ -480,7 +501,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                   ),
                   SizedBox(height: 2.h),
                   Text(
-                    p.priceLabel.isNotEmpty ? p.priceLabel : 'Contact agent',
+                    p.priceLabel.isNotEmpty ? p.priceLabel : context.tr('contactAgent'),
                     style: TextStyle(
                       color: AppColors.primary,
                       fontSize: 18.sp,
@@ -507,7 +528,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Description',
+            context.tr('description'),
             style: TextStyle(
               color: cs.onSurface,
               fontSize: 18.sp,
@@ -553,7 +574,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Amenities',
+            context.tr('amenities'),
             style: TextStyle(
               color: cs.onSurface,
               fontSize: 18.sp,
@@ -609,7 +630,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Property Agent',
+            context.tr('propertyAgent'),
             style: TextStyle(
               color: cs.onSurface,
               fontSize: 18.sp,
@@ -651,28 +672,35 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        agent.name,
-                        style: TextStyle(
-                          color: cs.onSurface,
-                          fontSize: 15.sp,
-                          fontWeight: FontWeight.w600,
+                      NameWithWarning(
+                        warning: agent.warning,
+                        name: Text(
+                          agent.name,
+                          style: TextStyle(
+                            color: cs.onSurface,
+                            fontSize: 15.sp,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                       SizedBox(height: 2.h),
-                      Text(
-                        agent.role,
-                        style: TextStyle(
-                          color: cs.onSurfaceVariant,
-                          fontSize: 13.sp,
+                      NameWithWarning(
+                        warning: p.businessWarning,
+                        compact: true,
+                        name: Text(
+                          agent.role,
+                          style: TextStyle(
+                            color: cs.onSurfaceVariant,
+                            fontSize: 13.sp,
+                          ),
                         ),
                       ),
                       SizedBox(height: 6.h),
                       Row(
                         children: [
-                          Icon(Icons.star, color: const Color(0xFFF59E0B), size: 14.r),
+                          if (agent.rating > 0) Icon(Icons.star, color: const Color(0xFFF59E0B), size: 14.r),
                           SizedBox(width: 3.w),
-                          Text(
+                          if (agent.rating > 0) Text(
                             agent.rating.toString(),
                             style: TextStyle(
                               color: cs.onSurface,
@@ -698,13 +726,17 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                 // Contact buttons
                 Column(
                   children: [
+                    // Calls the business when it has a phone; otherwise the message page.
                     GestureDetector(
                       onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => ContactAgentScreen(property: p),
-                          ),
-                        );
+                        final phone = p.businessPhone;
+                        if (phone != null && phone.trim().isNotEmpty) {
+                          launchUrl(Uri(scheme: 'tel', path: phone.trim()));
+                        } else {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => ContactAgentScreen(property: p)),
+                          );
+                        }
                       },
                       child: _buildContactButton(Icons.phone_outlined),
                     ),
@@ -753,7 +785,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Location',
+            context.tr('location'),
             style: TextStyle(
               color: cs.onSurface,
               fontSize: 18.sp,
@@ -822,12 +854,6 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
 
   // ---------- Bottom Action Buttons ----------
 
-  // Disabled – landlord feature (kept for business app)
-  // bool get _isOwner {
-  //   final currentUserId = SupabaseService.currentUser?.id;
-  //   return p.ownerUserId != null && p.ownerUserId == currentUserId;
-  // }
-
   Widget _buildBottomActions() {
     final cs = Theme.of(context).colorScheme;
     return Container(
@@ -867,7 +893,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
           SizedBox(width: 12.w),
           Expanded(
             child: Text(
-              'You are currently renting this property',
+              context.tr('currentlyRenting'),
               style: TextStyle(
                 color: AppColors.success,
                 fontSize: 14.sp,
@@ -911,7 +937,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
   //             );
   //           },
   //           icon: const Icon(Icons.chat_outlined, size: 18),
-  //           label: const Text('MESSAGES'),
+  //           label: const Text(context.tr('messagesCaps')),
   //         ),
   //       ),
   //     ],
@@ -932,7 +958,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
               );
             },
             icon: Icon(Icons.calendar_today_outlined, size: 16.r),
-            label: const Text('TOUR'),
+            label: Text(context.tr('tourCaps')),
             style: OutlinedButton.styleFrom(
               foregroundColor: AppColors.primary,
               side: const BorderSide(color: AppColors.primary),
@@ -940,7 +966,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                 borderRadius: BorderRadius.circular(12.r),
               ),
               padding: EdgeInsets.symmetric(vertical: 13.h),
-              textStyle: TextStyle(
+              textStyle: GoogleFonts.poppins(
                 fontSize: 13.sp,
                 fontWeight: FontWeight.w700,
               ),
@@ -959,15 +985,15 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
               );
             },
             icon: Icon(Icons.chat_outlined, size: 16.r),
-            label: const Text('CHAT'),
+            label: Text(context.tr('chatCaps')),
             style: OutlinedButton.styleFrom(
               foregroundColor: AppColors.textSecondary,
-              side: const BorderSide(color: AppColors.border),
+              side: BorderSide(color: AppColors.border),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12.r),
               ),
               padding: EdgeInsets.symmetric(vertical: 13.h),
-              textStyle: TextStyle(
+              textStyle: GoogleFonts.poppins(
                 fontSize: 13.sp,
                 fontWeight: FontWeight.w700,
               ),
@@ -981,15 +1007,18 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
         Expanded(
           flex: 2,
           child: ElevatedButton(
-            onPressed: p.isAvailableToApply
-                ? () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => SubmitApplicationScreen(property: p),
-                      ),
-                    );
-                  }
-                : null,
+            key: Key(p.type == 'For Sale' ? 'make-offer' : 'apply-to-rent'),
+            onPressed: p.type == 'For Sale'
+                ? (canMakeOffer(p) ? () => showMakeOfferSheet(context, p) : null)
+                : p.isAvailableToApply
+                    ? () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => SubmitApplicationScreen(property: p),
+                          ),
+                        );
+                      }
+                    : null,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.primary,
               foregroundColor: AppColors.white,
@@ -1001,13 +1030,15 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
               padding: EdgeInsets.symmetric(vertical: 15.h),
               elevation: 2,
               shadowColor: AppColors.primary.withValues(alpha: 0.3),
-              textStyle: TextStyle(
+              textStyle: GoogleFonts.poppins(
                 fontSize: 14.sp,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.5,
               ),
             ),
-            child: Text(p.isAvailableToApply ? 'APPLY TO RENT' : 'NOT AVAILABLE'),
+            child: Text(p.type == 'For Sale'
+                ? (canMakeOffer(p) ? context.tr('makeOffer') : context.tr('notAvailable'))
+                : (p.isAvailableToApply ? context.tr('applyToRent') : context.tr('notAvailable'))),
           ),
         ),
       ],

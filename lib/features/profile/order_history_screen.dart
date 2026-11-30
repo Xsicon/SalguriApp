@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import '../../data/real_estate_repository.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:intl/intl.dart';
+import '../../data/services_repository.dart';
+import '../../data/payments_repository.dart';
+import '../../core/models/payments.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/models/rent_payment.dart';
 import '../../core/models/rental.dart';
 import '../../core/models/service_request.dart';
-import '../../services/api_service.dart';
 
 class OrderHistoryScreen extends StatefulWidget {
   const OrderHistoryScreen({super.key});
@@ -21,7 +24,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
   List<RentPayment> _rentPayments = [];
   List<ServiceRequest> _serviceRequests = [];
-  List<Map<String, dynamic>> _showings = [];
+  List<Viewing> _showings = [];
   Rental? _activeRental;
 
   final _dateFormat = DateFormat('MMM d, yyyy');
@@ -42,27 +45,32 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
     try {
-      // Load rental first to get payment history
-      final rental = await ApiService.getActiveRental();
-      final results = await Future.wait([
-        if (rental != null)
-          ApiService.getRentPayments(rental.id)
-        else
-          Future.value(<Map<String, dynamic>>[]),
-        ApiService.getAllServiceRequests(),
-        ApiService.getShowings(),
+      final rental = await PaymentsRepository.instance.activeRental().catchError((_) => null);
+      final receipts = await PaymentsRepository.instance.receipts().catchError((_) => <PaymentReceipt>[]);
+      final results = await Future.wait<Object>([
+        ServicesRepository.instance.myRequests().catchError((_) => <ServiceRequest>[]),
+        RealEstateRepository.instance.myViewings().then((c) => c.value).catchError((_) => <Viewing>[]),
       ]);
 
-      final paymentMaps = results[0] as List<Map<String, dynamic>>;
-      final payments =
-          paymentMaps.map((e) => RentPayment.fromJson(e)).toList();
+      final payments = [
+        for (final r in receipts)
+          if (r.kind != 'service')
+            RentPayment(
+              id: r.id,
+              rentalId: r.leaseId ?? '',
+              amount: r.amount,
+              paymentMethod: r.method ?? '',
+              status: r.queued ? 'queued' : r.status,
+              createdAt: r.paidAt,
+            ),
+      ];
 
       if (!mounted) return;
       setState(() {
         _activeRental = rental;
         _rentPayments = payments;
-        _serviceRequests = results[1] as List<ServiceRequest>;
-        _showings = results[2] as List<Map<String, dynamic>>;
+        _serviceRequests = results[0] as List<ServiceRequest>;
+        _showings = results[1] as List<Viewing>;
         _isLoading = false;
       });
     } catch (e) {
@@ -105,20 +113,17 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     }
 
     for (final s in _showings) {
-      final date = DateTime.tryParse(s['requested_date']?.toString() ?? '') ??
-          DateTime.tryParse(s['created_at']?.toString() ?? '') ??
-          DateTime.now();
       orders.add(_OrderItem(
         type: _OrderType.showing,
-        title: l.tr('propertyShowing'),
-        subtitle: s['requested_time']?.toString() ?? '',
-        amount: '${s['number_of_people'] ?? 1} ${l.tr('guests')}',
-        date: date,
-        status: (s['status'] as String?) ?? 'pending',
+        title: s.listingTitle.isEmpty ? l.tr('propertyShowing') : s.listingTitle,
+        subtitle: s.time,
+        amount: '${s.people} ${l.tr('guests')}',
+        date: s.date,
+        status: s.status,
         icon: Icons.calendar_today_outlined,
         iconColor: const Color(0xFF8B5CF6),
         iconBg: const Color(0xFFEDE9FE),
-        detail: s['notes']?.toString(),
+        detail: s.businessNote,
       ));
     }
 

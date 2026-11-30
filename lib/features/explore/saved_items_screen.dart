@@ -1,10 +1,15 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../../data/services_repository.dart';
+import '../../core/utils/error_text.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/models/property.dart';
 import '../../core/models/service_request.dart';
-import '../../services/api_service.dart';
+import '../../data/listings_repository.dart';
+import '../property/property_details_screen.dart';
 
 class SavedItemsScreen extends StatefulWidget {
   const SavedItemsScreen({super.key});
@@ -38,40 +43,23 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
   Future<void> _loadAllData() async {
     setState(() => _isLoading = true);
     try {
-      final results = await Future.wait([
-        ApiService.getSavedItems(),
-        ApiService.getSavedCollections(),
-        ApiService.getActiveServiceRequests(),
-      ]);
+      final listings = ListingsRepository.instance;
+      final items = (await listings.saved()).value;
+      final collections = await listings.collections();
+      final services = await ServicesRepository.instance.activeRequests().catchError((_) => <ServiceRequest>[]);
 
-      final items = results[0] as List<Map<String, dynamic>>;
-      final collections = results[1] as List<String>;
-      final services = results[2] as List<ServiceRequest>;
+      // Listings no longer on the market have no card to show.
+      final allProperties = [for (final item in items) ?item.listing];
 
-      final allProperties = items
-          .where((item) => item['property'] != null)
-          .map((item) => Property.fromJson(item['property']))
-          .toList();
+      final properties = allProperties.where((p) => p.propertyType != 'land').toList();
+      final lots = allProperties.where((p) => p.propertyType == 'land').toList();
 
-      final properties = allProperties
-          .where((p) => p.type.toLowerCase() != 'land')
-          .toList();
-      final lots = allProperties
-          .where((p) => p.type.toLowerCase() == 'land')
-          .toList();
-
-      // Build collection counts
       final counts = <String, int>{
         for (final c in collections) c: 0,
       };
       for (final item in items) {
-        // Try both possible key names
-        final col = (item['collection'] ?? item['Collection'])?.toString() ?? 'default';
-        counts[col] = (counts[col] ?? 0) + 1;
+        counts[item.collection] = (counts[item.collection] ?? 0) + 1;
       }
-      debugPrint('Collections: $collections');
-      debugPrint('Items collection fields: ${items.map((i) => i['collection'] ?? i['Collection']).toList()}');
-      debugPrint('Counts: $counts');
 
       if (!mounted) return;
       setState(() {
@@ -99,7 +87,8 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
   Future<void> _unsaveProperty(Property property) async {
     final l = AppLocalizations.of(context);
     try {
-      await ApiService.unsaveItem(property.id);
+      await ListingsRepository.instance.unsave(property.id);
+      if (!mounted) return;
       setState(() {
         _savedProperties.removeWhere((p) => p.id == property.id);
         _savedLots.removeWhere((p) => p.id == property.id);
@@ -185,11 +174,6 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
                 letterSpacing: 0.3,
               ),
             ),
-          ),
-          IconButton(
-            onPressed: () {},
-            icon: Icon(Icons.settings_outlined, color: cs.onSurface),
-            iconSize: 24.r,
           ),
         ],
       ),
@@ -331,8 +315,7 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
               SizedBox(
                 height: 110.h,
                 width: double.infinity,
-                child: Image.network(
-                  property.images.isNotEmpty ? property.images.first : '',
+                child: Image(image: CachedNetworkImageProvider(property.listImage ?? ''),
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) => Container(
                     color: cs.surfaceContainerHighest,
@@ -450,7 +433,9 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
                     width: double.infinity,
                     height: 32.h,
                     child: ElevatedButton(
-                      onPressed: () {},
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => PropertyDetailsScreen(property: property)),
+                      ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.primary,
                         foregroundColor: AppColors.white,
@@ -459,7 +444,7 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
                         ),
                         padding: EdgeInsets.zero,
                         elevation: 0,
-                        textStyle: TextStyle(
+                        textStyle: GoogleFonts.poppins(
                           fontSize: 12.sp,
                           fontWeight: FontWeight.w700,
                         ),
@@ -730,8 +715,7 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
           SizedBox(
             width: 120.w,
             height: 110.h,
-            child: Image.network(
-              lot.images.isNotEmpty ? lot.images.first : '',
+            child: Image(image: CachedNetworkImageProvider(lot.listImage ?? ''),
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => Container(
                 color: cs.surfaceContainerHighest,
@@ -918,11 +902,8 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
   void _openCollection(String name) async {
     final l = AppLocalizations.of(context);
     try {
-      final items = await ApiService.getSavedItems(collection: name);
-      final properties = items
-          .where((item) => item['property'] != null)
-          .map((item) => Property.fromJson(item['property']))
-          .toList();
+      final items = (await ListingsRepository.instance.saved(collection: name)).value;
+      final properties = [for (final item in items) ?item.listing];
 
       if (!mounted) return;
       Navigator.of(context).push(
@@ -936,7 +917,7 @@ class _SavedItemsScreenState extends State<SavedItemsScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${l.tr('failedToLoadList')} $e')),
+        SnackBar(content: Text(errorText(e))),
       );
     }
   }
@@ -1056,8 +1037,7 @@ class _CollectionDetailScreen extends StatelessWidget {
                       SizedBox(
                         width: 110.w,
                         height: 100.h,
-                        child: Image.network(
-                          p.images.isNotEmpty ? p.images.first : '',
+                        child: Image(image: CachedNetworkImageProvider(p.listImage ?? ''),
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => Container(
                             color: cs.surfaceContainerHighest,

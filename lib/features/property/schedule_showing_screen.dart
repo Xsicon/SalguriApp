@@ -1,9 +1,14 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:intl/intl.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/models/property.dart';
-import '../../services/api_service.dart';
+import '../../core/l10n/app_localizations.dart';
+import '../../core/utils/error_text.dart';
+import '../../data/real_estate_repository.dart';
+import 'package:salguri_core/salguri_core.dart' show ApiError;
 
 class ScheduleShowingScreen extends StatefulWidget {
   final Property property;
@@ -15,26 +20,60 @@ class ScheduleShowingScreen extends StatefulWidget {
 }
 
 class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
-  DateTime _focusedMonth = DateTime(2024, 5);
+  DateTime _focusedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   DateTime? _selectedDate;
+
+  /// 24-hour, as the API takes it ("10:30").
   String? _selectedTime;
   int _numberOfPeople = 2;
   final TextEditingController _notesController = TextEditingController();
-  final Set<String> _confirmBy = {'Phone'};
+  String _confirmBy = 'app';
+
+  /// The business's free slots, when it has set viewing hours.
+  ViewingSlots? _slots;
+  bool _sending = false;
 
   Property get p => widget.property;
 
-  static const List<String> _timeSlots = [
-    '9:00 AM',
-    '10:00 AM',
-    '11:00 AM',
-    '2:00 PM',
-    '3:00 PM',
-    '4:00 PM',
-    '5:00 PM',
-  ];
+  /// Times offered when the business hasn't set viewing hours.
+  static const List<String> _defaultTimes = ['09:00', '10:00', '11:00', '14:00', '15:00', '16:00', '17:00'];
 
-  static const List<String> _confirmOptions = ['Phone', 'Email', 'SMS'];
+  /// How the agent confirms: in the app, by phone or by email (no SMS).
+  static const List<String> _confirmOptions = ['app', 'phone', 'email'];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSlots();
+  }
+
+  Future<void> _loadSlots() async {
+    try {
+      final slots = await RealEstateRepository.instance.viewingSlots(p.id);
+      if (mounted) setState(() => _slots = slots);
+    } catch (_) {
+      // Offline or not offered: any day and time can still be asked for.
+    }
+  }
+
+  bool _isPast(DateTime day) {
+    final now = DateTime.now();
+    return day.isBefore(DateTime(now.year, now.month, now.day));
+  }
+
+  /// A day can be picked when it isn't past and, with viewing hours set, has a free slot.
+  bool _canPick(DateTime day) {
+    if (_isPast(day)) return false;
+    final slots = _slots;
+    return slots == null || !slots.usesSlots || slots.timesOn(day).isNotEmpty;
+  }
+
+  List<String> get _times {
+    final slots = _slots;
+    final day = _selectedDate;
+    if (slots != null && slots.usesSlots) return day == null ? const [] : slots.timesOn(day);
+    return _defaultTimes;
+  }
 
   @override
   void dispose() {
@@ -57,7 +96,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
-          'SCHEDULE SHOWING',
+          context.tr('scheduleShowing'),
           style: TextStyle(
             color: cs.onSurface,
             fontSize: 17.sp,
@@ -120,8 +159,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
             ),
             clipBehavior: Clip.antiAlias,
             child: p.images.isNotEmpty
-                ? Image.network(
-                    p.images.first,
+                ? Image(image: CachedNetworkImageProvider(p.images.first),
                     fit: BoxFit.cover,
                     errorBuilder: (_, _, _) => Center(
                       child: Icon(Icons.home_outlined, color: cs.outline, size: 28.r),
@@ -189,7 +227,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'SELECT DATE',
+          context.tr('selectDate'),
           style: TextStyle(
             color: cs.onSurfaceVariant,
             fontSize: 12.sp,
@@ -269,7 +307,8 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
   }
 
   Widget _buildCalendarWeekDays(ColorScheme cs) {
-    const days = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+    // Monday first, named in the app's language (1 January 2024 was a Monday).
+    final days = [for (var i = 0; i < 7; i++) DateFormat.E().format(DateTime(2024, 1, 1 + i)).substring(0, 2)];
     return Row(
       children: days
           .map(
@@ -322,10 +361,16 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
               final isToday = DateTime.now().year == date.year &&
                   DateTime.now().month == date.month &&
                   DateTime.now().day == date.day;
+              final pickable = _canPick(date);
 
               return Expanded(
                 child: GestureDetector(
-                  onTap: () => setState(() => _selectedDate = date),
+                  onTap: pickable
+                      ? () => setState(() {
+                            _selectedDate = date;
+                            if (!_times.contains(_selectedTime)) _selectedTime = null;
+                          })
+                      : null,
                   child: Container(
                     height: 40.h,
                     margin: EdgeInsets.all(2.r),
@@ -343,9 +388,11 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
                         style: TextStyle(
                           color: isSelected
                               ? Colors.white
-                              : isToday
-                                  ? AppColors.primary
-                                  : cs.onSurface,
+                              : !pickable
+                                  ? cs.outlineVariant
+                                  : isToday
+                                      ? AppColors.primary
+                                      : cs.onSurface,
                           fontSize: 14.sp,
                           fontWeight: isSelected || isToday
                               ? FontWeight.w700
@@ -372,7 +419,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'SELECT TIME',
+          context.tr('selectTime'),
           style: TextStyle(
             color: cs.onSurfaceVariant,
             fontSize: 12.sp,
@@ -384,7 +431,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
         Wrap(
           spacing: 10.w,
           runSpacing: 10.h,
-          children: _timeSlots.map((time) {
+          children: _times.map((time) {
             final isSelected = _selectedTime == time;
             return GestureDetector(
               onTap: () => setState(() => _selectedTime = time),
@@ -400,7 +447,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
                   ),
                 ),
                 child: Text(
-                  time,
+                  RealEstateRepository.displayTime(time),
                   style: TextStyle(
                     color: isSelected ? Colors.white : cs.onSurface,
                     fontSize: 14.sp,
@@ -411,6 +458,11 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
             );
           }).toList(),
         ),
+        if (_slots?.usesSlots == true && _selectedDate == null)
+          Padding(
+            padding: EdgeInsets.only(top: 4.h),
+            child: Text(context.tr('pickDayForTimes'), style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.sp)),
+          ),
       ],
     );
   }
@@ -424,7 +476,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'NUMBER OF PEOPLE',
+          context.tr('numberOfPeople'),
           style: TextStyle(
             color: cs.onSurfaceVariant,
             fontSize: 12.sp,
@@ -444,7 +496,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                '$_numberOfPeople ${_numberOfPeople == 1 ? 'person' : 'people'}',
+                context.tr(_numberOfPeople == 1 ? 'onePerson' : 'peopleCount', {'count': _numberOfPeople}),
                 style: TextStyle(
                   color: cs.onSurface,
                   fontSize: 15.sp,
@@ -522,7 +574,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'ADDITIONAL NOTES',
+          context.tr('additionalNotes'),
           style: TextStyle(
             color: cs.onSurfaceVariant,
             fontSize: 12.sp,
@@ -542,7 +594,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
             maxLines: 4,
             style: TextStyle(color: cs.onSurface, fontSize: 14.sp),
             decoration: InputDecoration(
-              hintText: 'Tell us if you have any special requirements...',
+              hintText: context.tr('specialRequirements'),
               hintStyle: TextStyle(color: cs.onSurfaceVariant, fontSize: 14.sp),
               contentPadding: EdgeInsets.all(16.r),
               border: InputBorder.none,
@@ -562,7 +614,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'CONFIRM BY',
+          context.tr('confirmBy'),
           style: TextStyle(
             color: cs.onSurfaceVariant,
             fontSize: 12.sp,
@@ -573,19 +625,11 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
         SizedBox(height: 12.h),
         Row(
           children: _confirmOptions.map((option) {
-            final isSelected = _confirmBy.contains(option);
+            final isSelected = _confirmBy == option;
             return Padding(
               padding: EdgeInsets.only(right: 10.w),
               child: GestureDetector(
-                onTap: () {
-                  setState(() {
-                    if (isSelected && _confirmBy.length > 1) {
-                      _confirmBy.remove(option);
-                    } else {
-                      _confirmBy.add(option);
-                    }
-                  });
-                },
+                onTap: () => setState(() => _confirmBy = option),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 180),
                   padding: EdgeInsets.symmetric(horizontal: 20.w, vertical: 10.h),
@@ -607,7 +651,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
                         SizedBox(width: 6.w),
                       ],
                       Text(
-                        option,
+                        context.tr('confirmBy_$option'),
                         style: TextStyle(
                           color: isSelected ? AppColors.primary : cs.onSurface,
                           fontSize: 13.sp,
@@ -651,7 +695,7 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
       child: SizedBox(
         width: double.infinity,
         child: ElevatedButton(
-          onPressed: isValid
+          onPressed: isValid && !_sending
               ? () => _submitShowing()
               : null,
           style: ElevatedButton.styleFrom(
@@ -664,13 +708,13 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
             ),
             padding: EdgeInsets.symmetric(vertical: 16.h),
             elevation: 0,
-            textStyle: TextStyle(
+            textStyle: GoogleFonts.poppins(
               fontSize: 14.sp,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.5,
             ),
           ),
-          child: const Text('REQUEST SHOWING'),
+          child: Text(context.tr('requestShowing')),
         ),
       ),
     );
@@ -680,16 +724,18 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
     final cs = Theme.of(context).colorScheme;
     final dateLabel = DateFormat('EEEE, MMMM d, yyyy').format(_selectedDate!);
 
+    setState(() => _sending = true);
     try {
-      await ApiService.createShowing(
-        propertyId: p.id,
-        requestedDate: _selectedDate!,
-        requestedTime: _selectedTime!,
-        numberOfPeople: _numberOfPeople,
+      await RealEstateRepository.instance.requestViewing(
+        listingId: p.id,
+        date: _selectedDate!,
+        time: _selectedTime!,
+        people: _numberOfPeople,
         notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
-        confirmBy: _confirmBy.first.toLowerCase(),
+        contactMethod: _confirmBy,
       );
       if (!mounted) return;
+      setState(() => _sending = false);
 
       showDialog(
         context: context,
@@ -708,15 +754,18 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
               ),
               SizedBox(width: 12.w),
               Text(
-                'Request Sent!',
+                context.tr('requestSent'),
                 style: TextStyle(fontSize: 18.sp, fontWeight: FontWeight.w700),
               ),
             ],
           ),
           content: Text(
-            'Your showing request for $dateLabel at $_selectedTime '
-            'has been sent to ${p.agent?.name ?? 'the agent'}. '
-            'You will be notified via ${_confirmBy.join(', ')}.',
+            context.tr('showingRequested', {
+              'date': dateLabel,
+              'time': RealEstateRepository.displayTime(_selectedTime!),
+              'agent': p.agent?.name ?? p.businessName ?? context.tr('theAgent'),
+              'via': context.tr('confirmBy_$_confirmBy'),
+            }),
             style: TextStyle(
               color: cs.onSurfaceVariant,
               fontSize: 14.sp,
@@ -729,8 +778,8 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
                 Navigator.of(context).pop();
                 Navigator.of(context).pop();
               },
-              child: const Text(
-                'OK',
+              child: Text(
+                context.tr('ok'),
                 style: TextStyle(
                   color: AppColors.primary,
                   fontWeight: FontWeight.w700,
@@ -742,8 +791,14 @@ class _ScheduleShowingScreenState extends State<ScheduleShowingScreen> {
       );
     } catch (e) {
       if (!mounted) return;
+      setState(() => _sending = false);
+      // A slot taken meanwhile: show the free ones again.
+      if (e is ApiError && e.code == 'SLOT_UNAVAILABLE') {
+        setState(() => _selectedTime = null);
+        _loadSlots();
+      }
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to schedule: $e'), backgroundColor: Colors.red),
+        SnackBar(content: Text(errorText(e)), backgroundColor: Colors.red),
       );
     }
   }

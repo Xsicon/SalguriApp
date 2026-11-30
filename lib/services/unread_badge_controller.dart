@@ -1,18 +1,17 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:salguri_core/salguri_core.dart';
 
-import 'api_service.dart';
-import 'supabase_service.dart';
+import '../data/chat_repository.dart';
 
-/// App-wide unread count for the bottom-nav Inbox badge, backed by the
-/// generic `/notifications` endpoint (one unread notification per
-/// conversation with unread messages, plus any other alert type later).
+/// App-wide unread count for the bottom-nav Inbox badge: unread messages
+/// across the customer's conversations, on the new API. Offline, the last
+/// copy of the conversations gives the count.
 ///
 /// A single instance lives for the app's lifetime; [start] is idempotent so
-/// every screen's bottom nav can call it in `initState` without creating
-/// duplicate realtime subscriptions.
+/// every screen's bottom nav can call it in `initState` without starting
+/// more timers.
 class UnreadBadgeController extends ChangeNotifier {
   UnreadBadgeController._();
 
@@ -22,41 +21,17 @@ class UnreadBadgeController extends ChangeNotifier {
   int get count => _count;
 
   bool _started = false;
-  RealtimeChannel? _channel;
-  RealtimeChannel? _notificationsChannel;
-  Timer? _debounce;
+  Timer? _poll;
 
   void start() {
     if (_started) return;
     _started = true;
     unawaited(refresh());
-    _channel = SupabaseService.subscribeToConversations(_scheduleRefresh);
-    final uid = SupabaseService.currentUser?.id;
-    if (uid != null) {
-      _notificationsChannel = SupabaseService.client
-          .channel('unread_badge_notifications')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'Salguri',
-            table: 'notifications',
-            filter: PostgresChangeFilter(
-              type: PostgresChangeFilterType.eq,
-              column: 'user_id',
-              value: uid,
-            ),
-            callback: (_) => _scheduleRefresh(),
-          )
-          .subscribe();
-    }
-  }
-
-  void _scheduleRefresh() {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 300), refresh);
+    _poll = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
   }
 
   Future<void> refresh() async {
-    if (!SupabaseService.isAuthenticated) {
+    if (Salguri.instance.account == null) {
       if (_count != 0) {
         _count = 0;
         notifyListeners();
@@ -64,7 +39,8 @@ class UnreadBadgeController extends ChangeNotifier {
       return;
     }
     try {
-      final c = await ApiService.getUnreadNotificationCount();
+      final conversations = await ChatRepository.instance.getConversations();
+      final c = conversations.fold<int>(0, (sum, conv) => sum + conv.unreadCount);
       if (c != _count) {
         _count = c;
         notifyListeners();
@@ -76,17 +52,8 @@ class UnreadBadgeController extends ChangeNotifier {
 
   /// Called on sign-out so a subsequent sign-in starts clean.
   Future<void> reset() async {
-    _debounce?.cancel();
-    final c = _channel;
-    if (c != null) {
-      await SupabaseService.unsubscribeChannel(c);
-      _channel = null;
-    }
-    final nc = _notificationsChannel;
-    if (nc != null) {
-      await SupabaseService.unsubscribeChannel(nc);
-      _notificationsChannel = null;
-    }
+    _poll?.cancel();
+    _poll = null;
     _started = false;
     _count = 0;
     notifyListeners();

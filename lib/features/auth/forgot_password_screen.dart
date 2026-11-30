@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
-import '../../services/api_service.dart';
+import 'package:salguri_core/salguri_core.dart';
+
+import '../../core/l10n/app_localizations.dart';
+import '../../core/utils/error_text.dart';
 import 'verify_reset_code_screen.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
@@ -29,7 +33,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
     setState(() => _isLoading = true);
     try {
-      await ApiService.sendPasswordResetCode(email);
+      await Salguri.instance.auth.sendResetCode(email);
       if (!mounted) return;
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -38,9 +42,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString())),
-      );
+      SalguriToast.error(context, errorText(e));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -55,7 +57,6 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         child: Column(
           children: [
             _buildAppBar(),
-            Divider(height: 1.h, color: cs.surfaceContainerHighest),
             Expanded(
               child: SingleChildScrollView(
                 child: Padding(
@@ -85,10 +86,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
   // ---------- App Bar ----------
 
+  /// Only Back and the language: the page's large heading is its title.
   Widget _buildAppBar() {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 4.w, vertical: 4.h),
+      padding: EdgeInsets.fromLTRB(4.w, 4.h, 16.w, 4.h),
       child: Row(
         children: [
           IconButton(
@@ -96,19 +98,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             icon: Icon(Icons.arrow_back, color: cs.onSurface),
             iconSize: 24.r,
           ),
-          Expanded(
-            child: Text(
-              'FORGOT PASSWORD',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: cs.onSurface,
-                fontSize: 18.sp,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
-          SizedBox(width: 48.w),
+          const Spacer(),
+          const LanguageButton(color: AppColors.primary),
         ],
       ),
     );
@@ -143,7 +134,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     final cs = Theme.of(context).colorScheme;
     return Center(
       child: Text(
-        'Reset Password',
+        AppLocalizations.of(context).tr('forgotPasswordHeading'),
         style: TextStyle(
           color: cs.onSurface,
           fontSize: 24.sp,
@@ -159,7 +150,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     final cs = Theme.of(context).colorScheme;
     return Center(
       child: Text(
-        'Enter your email address and we\'ll send\nyou a verification code.',
+        AppLocalizations.of(context).tr('forgotPasswordSubtitle'),
         textAlign: TextAlign.center,
         style: TextStyle(
           color: cs.onSurfaceVariant,
@@ -181,14 +172,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Email Address',
+            AppLocalizations.of(context).tr('emailAddress'),
             style: TextStyle(
               color: cs.onSurface,
-              fontSize: 14.sp,
+              fontSize: 12.5.sp,
               fontWeight: FontWeight.w600,
             ),
           ),
-          SizedBox(height: 8.h),
+          SizedBox(height: 6.h),
           _buildEmailField(),
           SizedBox(height: 28.h),
           _buildSendCodeButton(),
@@ -205,17 +196,18 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       controller: _emailController,
       keyboardType: TextInputType.emailAddress,
       validator: (v) {
-        if (v == null || v.trim().isEmpty) return 'Email is required';
-        if (!v.contains('@')) return 'Enter a valid email address';
+        if (v == null || v.trim().isEmpty) return AppLocalizations.of(context).tr('emailRequired');
+        if (!FieldChecks.isEmail(v)) return AppLocalizations.of(context).tr('emailInvalid');
         return null;
       },
-      style: TextStyle(fontSize: 16.sp, color: cs.onSurface),
+      style: TextStyle(fontSize: 14.sp, color: cs.onSurface),
       decoration: InputDecoration(
         hintText: 'name@example.com',
-        hintStyle: TextStyle(color: cs.outline, fontSize: 16.sp, fontWeight: FontWeight.w400),
+        hintStyle: TextStyle(color: cs.outline, fontSize: 14.sp, fontWeight: FontWeight.w400),
         filled: true,
         fillColor: cs.surface,
-        contentPadding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 16.h),
+        isDense: true,
+      contentPadding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 11.h),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12.r),
           borderSide: BorderSide(color: cs.outlineVariant),
@@ -255,7 +247,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12.r)),
           elevation: 4,
           shadowColor: AppColors.primary.withValues(alpha: 0.3),
-          textStyle: TextStyle(fontSize: 16.sp, fontWeight: FontWeight.w700, letterSpacing: 1),
+          textStyle: GoogleFonts.poppins(fontSize: 16.sp, fontWeight: FontWeight.w700, letterSpacing: 1),
         ),
         child: _isLoading
             ? SizedBox(
@@ -263,7 +255,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 height: 24.h,
                 child: const CircularProgressIndicator(color: AppColors.white, strokeWidth: 2.5),
               )
-            : const Text('SEND CODE'),
+            : Text(AppLocalizations.of(context).tr('sendCode')),
       ),
     );
   }

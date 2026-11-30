@@ -35,21 +35,27 @@ class ServiceCategory {
   }
 
   IconData get icon {
+    // Keys must match "Salguri".service_categories.icon_name exactly (plain
+    // Material icon names, no "_outlined" suffix) — the previous map was
+    // keyed on the suffixed variant, which none of the seeded rows actually
+    // use, so 5 of the 8 categories silently fell back to the same generic
+    // wrench icon below instead of their own.
     const map = <String, IconData>{
-      'electrical_services': Icons.electrical_services,
       'plumbing': Icons.plumbing,
+      'electrical_services': Icons.electrical_services,
+      'cleaning_services': Icons.cleaning_services_outlined,
+      'format_paint': Icons.format_paint_outlined,
       'ac_unit': Icons.ac_unit,
+      'carpenter': Icons.carpenter_outlined,
+      'bug_report': Icons.bug_report_outlined,
+      'yard': Icons.yard_outlined,
+      // Extra names kept in case future categories use them.
       'build_outlined': Icons.build_outlined,
-      'format_paint_outlined': Icons.format_paint_outlined,
       'lock_outlined': Icons.lock_outlined,
       'window_outlined': Icons.window_outlined,
-      'cleaning_services_outlined': Icons.cleaning_services_outlined,
       'search_outlined': Icons.search_outlined,
       'kitchen_outlined': Icons.kitchen_outlined,
       'local_shipping_outlined': Icons.local_shipping_outlined,
-      'yard_outlined': Icons.yard_outlined,
-      'bug_report_outlined': Icons.bug_report_outlined,
-      'carpenter_outlined': Icons.carpenter_outlined,
     };
     return map[iconName] ?? Icons.build_outlined;
   }

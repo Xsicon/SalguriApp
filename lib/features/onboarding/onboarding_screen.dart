@@ -1,21 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:salguri_core/salguri_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
-import '../auth/sign_up_screen.dart';
+import '../../core/l10n/app_localizations.dart';
+import '../auth/login_screen.dart';
 
-const _titles = [
-  'Find Your Dream Home',
-  'Request Services',
-  'Pay Rent Online',
-];
+const _titles = ['onboardTitle1', 'onboardTitle2', 'onboardTitle3'];
 
-const _descriptions = [
-  'Search thousands of properties across Somalia. Buy, rent, or invest with confidence.',
-  'From maintenance to repairs, connect with trusted service providers in your area.',
-  'Secure mobile money payments. Pay rent, deposits, and service fees with EVC Plus, Zaad, and more from the comfort of your home.',
-];
+const _descriptions = ['onboardBody1', 'onboardBody2', 'onboardBody3'];
 
 class OnboardingScreen extends StatefulWidget {
+  /// Kept on the device once the guide was finished or skipped: it shows only the first time.
+  static const seenKey = 'salguri.onboarding_seen';
+
+  /// Whether the guide was already shown on this device.
+  static Future<bool> wasSeen() async => (await SharedPreferences.getInstance()).getBool(seenKey) ?? false;
+
   const OnboardingScreen({super.key});
 
   @override
@@ -35,7 +36,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         curve: Curves.easeInOut,
       );
     } else {
-      _onFinish();
+      _finish();
     }
   }
 
@@ -48,9 +49,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     }
   }
 
-  void _onFinish() {
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const SignUpScreen()),
+  /// Skip and "Get started" both lead to Login, which becomes the first
+  /// screen, so only Back on Login asks before closing the app.
+  Future<void> _finish() async {
+    await (await SharedPreferences.getInstance()).setBool(
+      OnboardingScreen.seenKey,
+      true,
+    );
+    if (!mounted) return;
+    final navigator = Navigator.of(context);
+    navigator.pushReplacement(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
     );
   }
 
@@ -73,12 +82,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               child: PageView.builder(
                 controller: _pageController,
                 itemCount: _titles.length,
-                onPageChanged: (index) =>
-                    setState(() => _currentPage = index),
+                onPageChanged: (index) => setState(() => _currentPage = index),
                 itemBuilder: (_, index) => _PageContent(
                   index: index,
-                  title: _titles[index],
-                  description: _descriptions[index],
+                  title: AppLocalizations.of(context).tr(_titles[index]),
+                  description: AppLocalizations.of(
+                    context,
+                  ).tr(_descriptions[index]),
                 ),
               ),
             ),
@@ -91,38 +101,34 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   // ---------- Header ----------
 
+  /// The language can be chosen right away, before any account exists.
   Widget _buildHeader() {
     return Padding(
-      padding: EdgeInsets.fromLTRB(24.w, 16.h, 24.w, 0),
-      child: SizedBox(
-        height: 32.h,
-        child: _isLastPage
-            ? Center(
+      padding: EdgeInsets.fromLTRB(12.w, 8.h, 24.w, 0),
+      // Language on the left, Skip at the right edge; both shrink on a narrow
+      // screen. On the last page Get started replaces Skip.
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Flexible(child: LanguageButton(color: AppColors.primary)),
+          if (!_isLastPage)
+            Flexible(
+              child: TextButton(
+                onPressed: _finish,
                 child: Text(
-                  'Salguri',
+                  context.tr('SKIP'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 20.sp,
+                    color: AppColors.primary.withValues(alpha: 0.7),
+                    fontSize: 14.sp,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: -0.3,
-                  ),
-                ),
-              )
-            : Align(
-                alignment: Alignment.centerRight,
-                child: GestureDetector(
-                  onTap: _onFinish,
-                  child: Text(
-                    'SKIP',
-                    style: TextStyle(
-                      color: AppColors.primary.withValues(alpha: 0.7),
-                      fontSize: 14.sp,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.5,
-                    ),
+                    letterSpacing: 0.5,
                   ),
                 ),
               ),
+            ),
+        ],
       ),
     );
   }
@@ -157,11 +163,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 borderRadius: BorderRadius.circular(12.r),
               ),
               child: Text(
-                'Back',
+                context.tr('Back'),
                 style: TextStyle(
-                  color: _currentPage > 0
-                      ? cs.onSurfaceVariant
-                      : cs.outlineVariant,
+                  color: _currentPage > 0 ? cs.onSurfaceVariant : cs.outlineVariant,
                   fontSize: 16.sp,
                   fontWeight: FontWeight.w600,
                 ),
@@ -192,7 +196,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Text(
-                    'Next',
+                    context.tr('Next'),
                     style: TextStyle(
                       color: AppColors.white,
                       fontSize: 16.sp,
@@ -212,7 +216,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   Widget _buildGetStartedButton() {
     return GestureDetector(
-      onTap: _onFinish,
+      onTap: _finish,
       child: Container(
         height: 56.h,
         width: double.infinity,
@@ -229,7 +233,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ],
         ),
         child: Text(
-          'GET STARTED',
+          context.tr('GET STARTED'),
           style: TextStyle(
             color: AppColors.white,
             fontSize: 16.sp,
@@ -283,8 +287,7 @@ class _PageContent extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final illuSize =
-            (constraints.maxHeight * 0.48).clamp(180.0, 320.0);
+        final illuSize = (constraints.maxHeight * 0.48).clamp(180.0, 320.0);
         return SingleChildScrollView(
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: constraints.maxHeight),
@@ -339,7 +342,84 @@ class _PageContent extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------
-// PAGE 1 — Find Your Dream Home
+// Shared pieces for the pictures
+// ---------------------------------------------------------------
+
+/// The soft circles behind each picture.
+class _Backdrop extends StatelessWidget {
+  final double size;
+  const _Backdrop({required this.size});
+
+  @override
+  Widget build(BuildContext context) => Stack(
+        alignment: Alignment.center,
+        children: [
+          Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: AppColors.primary.withValues(alpha: 0.05)),
+          ),
+          Container(
+            width: size * 0.82,
+            height: size * 0.82,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: AppColors.primary.withValues(alpha: 0.08)),
+          ),
+        ],
+      );
+}
+
+/// A white card with the slides' border and shadow.
+BoxDecoration _cardDecoration(BuildContext context, {double radius = 20}) {
+  final cs = Theme.of(context).colorScheme;
+  return BoxDecoration(
+    color: cs.surface,
+    borderRadius: BorderRadius.circular(radius.r),
+    border: Border.all(color: AppColors.primary.withValues(alpha: 0.1)),
+    boxShadow: [BoxShadow(color: cs.shadow.withValues(alpha: 0.08), blurRadius: 24, offset: const Offset(0, 8))],
+  );
+}
+
+/// A grey line standing in for text.
+Widget _line(BuildContext context, double width, {double height = 7}) => Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(4),
+      ),
+    );
+
+/// A small floating label with an icon.
+class _Chip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  const _Chip({required this.icon, required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: EdgeInsets.fromLTRB(6.w, 6.h, 12.w, 6.h),
+        decoration: _cardDecoration(context, radius: 24),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 24.r,
+              height: 24.r,
+              decoration: BoxDecoration(color: color.withValues(alpha: 0.15), shape: BoxShape.circle),
+              child: Icon(icon, color: color, size: 14.r),
+            ),
+            SizedBox(width: 6.w),
+            Text(label,
+                style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurface, fontSize: 12.sp, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      );
+}
+
+// ---------------------------------------------------------------
+// PAGE 1 — Find Your Dream Home: a property card with search and place chips
 // ---------------------------------------------------------------
 
 class _DreamHomeIllustration extends StatelessWidget {
@@ -348,44 +428,98 @@ class _DreamHomeIllustration extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final cardWidth = size * 0.62;
     return SizedBox(
       width: size,
       height: size,
       child: Stack(
         alignment: Alignment.center,
         children: [
+          _Backdrop(size: size),
           Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: AppColors.primary.withValues(alpha: 0.05),
+            width: cardWidth,
+            decoration: _cardDecoration(context),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // The "photo": sky, a house and two trees.
+                Container(
+                  height: cardWidth * 0.56,
+                  width: double.infinity,
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xFFBFDBFE), Color(0xFFDBEAFE)],
+                    ),
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        left: cardWidth * 0.08,
+                        bottom: 0,
+                        child: Icon(Icons.park_rounded, color: const Color(0xFF22C55E), size: cardWidth * 0.2),
+                      ),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Icon(Icons.house_rounded, color: AppColors.primary, size: cardWidth * 0.42),
+                      ),
+                      Positioned(
+                        right: cardWidth * 0.06,
+                        bottom: 0,
+                        child: Icon(Icons.park_rounded, color: const Color(0xFF16A34A), size: cardWidth * 0.16),
+                      ),
+                      Positioned(
+                        top: 8.r,
+                        right: 8.r,
+                        child: Container(
+                          width: 26.r,
+                          height: 26.r,
+                          decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                          child: Icon(Icons.favorite_rounded, color: const Color(0xFFEF4444), size: 15.r),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: EdgeInsets.all(12.r),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _line(context, cardWidth * 0.4, height: 10),
+                      SizedBox(height: 8.h),
+                      _line(context, cardWidth * 0.7),
+                      SizedBox(height: 10.h),
+                      Row(
+                        children: [
+                          Icon(Icons.bed_outlined, size: 14.r, color: AppColors.primary),
+                          SizedBox(width: 4.w),
+                          _line(context, cardWidth * 0.1),
+                          SizedBox(width: 12.w),
+                          Icon(Icons.bathtub_outlined, size: 14.r, color: AppColors.primary),
+                          SizedBox(width: 4.w),
+                          _line(context, cardWidth * 0.1),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
-          Container(
-            width: size * 0.85,
-            height: size * 0.85,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: AppColors.primary.withValues(alpha: 0.08),
-            ),
+          Positioned(
+            top: size * 0.08,
+            left: size * 0.02,
+            child: _Chip(icon: Icons.search_rounded, label: context.tr('search'), color: AppColors.primary),
           ),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(16.r),
-            child: Container(
-              width: size * 0.78,
-              height: size * 0.65,
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(16.r),
-              ),
-              child: Icon(
-                Icons.home_rounded,
-                size: size * 0.3,
-                color: AppColors.primary.withValues(alpha: 0.35),
-              ),
-            ),
+          Positioned(
+            bottom: size * 0.1,
+            right: 0,
+            child: _Chip(
+                icon: Icons.location_on_rounded, label: context.tr('homeForRent'), color: const Color(0xFF16A34A)),
           ),
         ],
       ),
@@ -467,8 +601,11 @@ class _RequestServicesIllustration extends StatelessWidget {
                   ),
                 ],
               ),
-              child: Icon(Icons.build_rounded,
-                  color: AppColors.white, size: 22.r),
+              child: Icon(
+                Icons.build_rounded,
+                color: AppColors.white,
+                size: 22.r,
+              ),
             ),
           ),
           Positioned(
@@ -495,7 +632,9 @@ class _RequestServicesIllustration extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------
-// PAGE 3 — Pay Rent Online
+// PAGE 3 — Track Your Rent: a payment record the landlord confirmed,
+// with a reminder and the lease. Customers record what they paid and
+// the landlord confirms it; the app does not take payments.
 // ---------------------------------------------------------------
 
 class _PayRentIllustration extends StatelessWidget {
@@ -504,176 +643,96 @@ class _PayRentIllustration extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final cardWidth = size * 0.6;
+    const green = Color(0xFF16A34A);
     return SizedBox(
       width: size,
       height: size,
       child: Stack(
         alignment: Alignment.center,
         children: [
+          _Backdrop(size: size),
           Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: AppColors.primary.withValues(alpha: 0.05),
-            ),
-          ),
-          Container(
-            width: size * 0.52,
-            padding: EdgeInsets.all(20.r),
-            decoration: BoxDecoration(
-              color: cs.surface,
-              borderRadius: BorderRadius.circular(24.r),
-              border: Border.all(
-                color: AppColors.primary.withValues(alpha: 0.1),
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: cs.shadow.withValues(alpha: 0.08),
-                  blurRadius: 24,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
+            width: cardWidth,
+            padding: EdgeInsets.all(16.r),
+            decoration: _cardDecoration(context, radius: 24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 48.w,
-                  height: 48.h,
-                  decoration: BoxDecoration(
-                    color: AppColors.primary.withValues(alpha: 0.1),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.check_circle,
-                    color: AppColors.primary,
-                    size: 28.r,
-                  ),
+                Row(
+                  children: [
+                    Container(
+                      width: 36.r,
+                      height: 36.r,
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(10.r),
+                      ),
+                      child: Icon(Icons.receipt_long_rounded, color: AppColors.primary, size: 20.r),
+                    ),
+                    SizedBox(width: 10.w),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _line(context, cardWidth * 0.35, height: 9),
+                          SizedBox(height: 6.h),
+                          _line(context, cardWidth * 0.22),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
                 SizedBox(height: 14.h),
-                Container(
-                  height: 8.h,
-                  width: 96.w,
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(4.r),
+                for (final w in [0.5, 0.36]) ...[
+                  Row(
+                    children: [
+                      Icon(Icons.check_circle_rounded, color: green, size: 14.r),
+                      SizedBox(width: 6.w),
+                      _line(context, cardWidth * w),
+                    ],
                   ),
-                ),
-                SizedBox(height: 8.h),
+                  SizedBox(height: 8.h),
+                ],
+                SizedBox(height: 6.h),
                 Container(
-                  height: 8.h,
-                  width: 64.w,
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(4.r),
-                  ),
-                ),
-                SizedBox(height: 16.h),
-                Container(
-                  height: 40.h,
                   width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: AppColors.primary,
-                    borderRadius: BorderRadius.circular(10.r),
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    'PAID',
-                    style: TextStyle(
-                      color: AppColors.white,
-                      fontSize: 12.sp,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.5,
-                    ),
+                  padding: EdgeInsets.symmetric(vertical: 8.h, horizontal: 6.w),
+                  decoration:
+                      BoxDecoration(color: green.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(10.r)),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.verified_rounded, color: green, size: 16.r),
+                      SizedBox(width: 6.w),
+                      Flexible(
+                        child: Text(
+                          context.tr('confirmed'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: green, fontSize: 13.sp, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
           ),
           Positioned(
-            top: size * 0.08,
-            right: size * 0.02,
-            child: _PaymentChip(
-              label: 'EVC Plus',
-              color: const Color(0xFF22C55E),
-              letter: 'E',
+            top: size * 0.07,
+            right: 0,
+            child: _Chip(
+              icon: Icons.notifications_active_rounded,
+              label: context.tr('onboardReminder'),
+              color: const Color(0xFFD97706),
             ),
           ),
           Positioned(
-            bottom: size * 0.10,
+            bottom: size * 0.1,
             left: size * 0.02,
-            child: _PaymentChip(
-              label: 'Zaad',
-              color: const Color(0xFF2563EB),
-              letter: 'Z',
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PaymentChip extends StatelessWidget {
-  final String label;
-  final Color color;
-  final String letter;
-
-  const _PaymentChip({
-    required this.label,
-    required this.color,
-    required this.letter,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 8.h),
-      decoration: BoxDecoration(
-        color: cs.surface,
-        borderRadius: BorderRadius.circular(24.r),
-        border: Border.all(
-          color: AppColors.primary.withValues(alpha: 0.15),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: cs.shadow.withValues(alpha: 0.08),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 24.w,
-            height: 24.h,
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              letter,
-              style: TextStyle(
-                color: AppColors.white,
-                fontSize: 11.sp,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          SizedBox(width: 8.w),
-          Text(
-            label,
-            style: TextStyle(
-              color: cs.onSurface,
-              fontSize: 13.sp,
-              fontWeight: FontWeight.w600,
-            ),
+            child: _Chip(icon: Icons.description_rounded, label: context.tr('onboardLease'), color: AppColors.primary),
           ),
         ],
       ),

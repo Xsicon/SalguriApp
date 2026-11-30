@@ -1,3 +1,4 @@
+import '../../core/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 
@@ -45,7 +46,7 @@ class ZoomBar extends StatelessWidget {
             icon: const Icon(Icons.remove),
             iconSize: 18.r,
             visualDensity: VisualDensity.compact,
-            tooltip: 'Zoom out',
+            tooltip: context.tr('Zoom out'),
           ),
           SizedBox(
             width: 44.w,
@@ -63,7 +64,7 @@ class ZoomBar extends StatelessWidget {
             icon: const Icon(Icons.add),
             iconSize: 18.r,
             visualDensity: VisualDensity.compact,
-            tooltip: 'Zoom in',
+            tooltip: context.tr('Zoom in'),
           ),
         ],
       ),

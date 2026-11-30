@@ -1,13 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../../data/account_repository.dart';
+import '../../core/utils/error_text.dart';
+import 'package:salguri_core/salguri_core.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants/app_colors.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/l10n/app_localizations.dart';
-import '../../core/l10n/locale_notifier.dart';
-import '../../core/theme/theme_notifier.dart';
-import '../../services/api_service.dart';
-import '../../services/supabase_service.dart';
 
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key});
@@ -23,9 +21,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late final TextEditingController _phoneCtrl;
   late final TextEditingController _emailCtrl;
 
-  bool _pushNotifications = true;
-  String _language = 'English (US)';
-
   final Set<String> _selectedPropertyTypes = {};
 
   bool _isSaving = false;
@@ -33,24 +28,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   @override
   void initState() {
     super.initState();
-    final meta = SupabaseService.currentUser?.userMetadata;
-    _fullNameCtrl = TextEditingController(
-      text: (meta?['full_name'] as String?) ?? '',
-    );
-    _phoneCtrl = TextEditingController(
-      text: SupabaseService.currentUser?.phone ?? '',
-    );
-    _emailCtrl = TextEditingController(
-      text: (meta?['email'] as String?) ??
-          SupabaseService.currentUser?.email ??
-          '',
-    );
-
-    // Restore saved preferences from metadata if available
-    final prefs = meta?['property_preferences'] as List<dynamic>?;
-    if (prefs != null) {
-      _selectedPropertyTypes.addAll(prefs.cast<String>());
-    }
+    final me = AccountRepository.instance.me;
+    _fullNameCtrl = TextEditingController(text: me?.fullName ?? '');
+    _phoneCtrl = TextEditingController(text: me?.phone ?? '');
+    // The sign-in email: shown, not changed here.
+    _emailCtrl = TextEditingController(text: me?.email ?? '');
+    AccountRepository.instance.propertyTypes().then((types) {
+      if (mounted) setState(() => _selectedPropertyTypes.addAll(types));
+    });
   }
 
   @override
@@ -71,38 +56,103 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     return name[0].toUpperCase();
   }
 
+  /// A new email: a code goes to it, and the email changes once the code
+  /// is typed here (the old address is told).
+  Future<void> _changeEmail() async {
+    final l = AppLocalizations.of(context);
+    final emailCtrl = TextEditingController();
+    final email = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text(l.tr('changeEmail')),
+          content: TextField(
+            controller: emailCtrl,
+            autofocus: true,
+            keyboardType: TextInputType.emailAddress,
+            onChanged: (_) => setLocal(() {}),
+            decoration: InputDecoration(labelText: l.tr('newEmail'), border: const OutlineInputBorder()),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(l.tr('cancel'))),
+            FilledButton(
+              onPressed: FieldChecks.isEmail(emailCtrl.text) ? () => Navigator.pop(ctx, emailCtrl.text.trim()) : null,
+              child: Text(l.tr('sendCode')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (email == null || !mounted) return;
+    try {
+      await Salguri.instance.api.post('/me/email-change', body: {'email': email});
+    } catch (e) {
+      if (mounted) SalguriToast.error(context, errorText(e));
+      return;
+    }
+    if (!mounted) return;
+    final codeCtrl = TextEditingController();
+    var busy = false;
+    final changed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          Future<void> confirm() async {
+            if (codeCtrl.text.length < 6 || busy) return;
+            setLocal(() => busy = true);
+            try {
+              await Salguri.instance.api.post('/me/email-change/confirm', body: {'code': codeCtrl.text});
+              if (ctx.mounted) Navigator.pop(ctx, true);
+            } catch (e) {
+              codeCtrl.clear();
+              if (ctx.mounted) SalguriToast.error(ctx, errorText(e));
+              setLocal(() => busy = false);
+            }
+          }
+
+          return AlertDialog(
+            title: Text(l.tr('verifyCode')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(l.tr('codeSentTo', {'email': email}), textAlign: TextAlign.center),
+                SizedBox(height: 16.h),
+                CodeInput(controller: codeCtrl, boxSize: 36, onCompleted: (_) => confirm()),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: busy ? null : () => Navigator.pop(ctx, false), child: Text(l.tr('cancel'))),
+              FilledButton(onPressed: busy ? null : confirm, child: Text(l.tr('confirm'))),
+            ],
+          );
+        },
+      ),
+    );
+    if (changed != true || !mounted) return;
+    await Salguri.instance.auth.refreshAccount();
+    if (!mounted) return;
+    setState(() => _emailCtrl.text = Salguri.instance.account?.email ?? email);
+    SalguriToast.success(context, l.tr('emailChanged'));
+  }
+
   Future<void> _onSave() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _isSaving = true);
     final l = AppLocalizations.of(context);
     try {
-      // Update Supabase auth metadata
-      await SupabaseService.client.auth.updateUser(
-        UserAttributes(
-          data: {
-            'full_name': _fullNameCtrl.text.trim(),
-            'email': _emailCtrl.text.trim(),
-            'property_preferences': _selectedPropertyTypes.toList(),
-          },
-        ),
-      );
-
-      // Also update backend profile
-      await ApiService.updateProfile(
-        fullName: _fullNameCtrl.text.trim(),
-        email: _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
-      );
+      await AccountRepository.instance.setPropertyTypes(_selectedPropertyTypes);
+      // Sent now, or kept on this phone and sent once back online.
+      final phone = _phoneCtrl.text.trim();
+      await AccountRepository.instance.update(fullName: _fullNameCtrl.text, phone: phone.isEmpty ? null : phone);
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l.tr('profileUpdated'))),
-      );
+      SalguriToast.success(context, l.tr('profileUpdated'));
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${l.tr('failedUpdateProfile')} $e')),
-      );
+      SalguriToast.error(context, errorText(e));
+      if (e is ApiError && e.isQueued) Navigator.of(context).pop(true);
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
@@ -162,9 +212,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   Widget _buildAvatarSection(ColorScheme cs) {
     return Center(
       child: GestureDetector(
-        onTap: () {
-          // TODO: image picker
-        },
         child: Stack(
           children: [
             Container(
@@ -172,7 +219,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               height: 100.h,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: const Color(0xFFFEF3C7),
+                color: AppColors.accentSoft,
                 border: Border.all(
                   color: AppColors.primary.withValues(alpha: 0.1),
                   width: 4,
@@ -186,29 +233,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                     fontSize: 36.sp,
                     fontWeight: FontWeight.w700,
                   ),
-                ),
-              ),
-            ),
-            Positioned(
-              bottom: 0,
-              right: 0,
-              child: Container(
-                width: 34.w,
-                height: 34.h,
-                decoration: BoxDecoration(
-                  color: AppColors.primary,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: cs.surface, width: 2),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.primary.withValues(alpha: 0.3),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Center(
-                  child: Icon(Icons.camera_alt, color: AppColors.white, size: 16.r),
                 ),
               ),
             ),
@@ -234,29 +258,35 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             controller: _fullNameCtrl,
             style: TextStyle(fontSize: 16.sp, color: cs.onSurface),
             validator: (v) =>
-                (v == null || v.trim().isEmpty) ? 'Name is required' : null,
+                (v == null || v.trim().isEmpty) ? context.tr('Name is required') : null,
             decoration: _inputDecoration(l.tr('enterFullName')),
           ),
           SizedBox(height: 16.h),
           _buildLabel(cs, l.tr('phoneNumber')),
           SizedBox(height: 8.h),
-          TextFormField(
+          PhoneField(
             controller: _phoneCtrl,
-            readOnly: true,
-            style: TextStyle(fontSize: 16.sp, color: cs.onSurfaceVariant),
-            decoration: _inputDecoration(l.tr('phoneNumberHint')).copyWith(
-              suffixIcon: Icon(Icons.lock_outline, color: cs.outline, size: 20.r),
-            ),
+            decoration: _inputDecoration(''),
+            validator: (v) => v == 'invalid' ? l.tr('phoneInvalid') : null,
           ),
           SizedBox(height: 16.h),
           _buildLabel(cs, l.tr('emailAddress')),
           SizedBox(height: 8.h),
           TextFormField(
             controller: _emailCtrl,
+            readOnly: true,
             keyboardType: TextInputType.emailAddress,
-            style: TextStyle(fontSize: 16.sp, color: cs.onSurface),
-            decoration: _inputDecoration(l.tr('enterEmail')),
+            style: TextStyle(fontSize: 16.sp, color: cs.onSurfaceVariant),
+            decoration: _inputDecoration(l.tr('enterEmail')).copyWith(
+              suffixIcon: TextButton(
+                key: const Key('change-email'),
+                onPressed: _changeEmail,
+                child: Text(l.tr('changeEmail')),
+              ),
+            ),
           ),
+          SizedBox(height: 6.h),
+          Text(l.tr('changeEmailHint'), style: TextStyle(fontSize: 12.sp, color: cs.outline)),
         ],
       ),
     );
@@ -265,7 +295,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   // ---------- Preferences ----------
 
   Widget _buildPreferencesSection(ColorScheme cs, AppLocalizations l) {
-    final isDark = themeNotifier.value == ThemeMode.dark;
     final propertyTypes = [
       l.tr('villa'),
       l.tr('commercial'),
@@ -317,145 +346,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           ),
           SizedBox(height: 20.h),
           // Toggles card
-          Container(
-            decoration: BoxDecoration(
-              color: cs.surface,
-              borderRadius: BorderRadius.circular(12.r),
-              boxShadow: [
-                BoxShadow(
-                  color: cs.shadow.withValues(alpha: 0.04),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
-            child: Column(
-              children: [
-                _buildToggleRow(
-                  cs: cs,
-                  icon: Icons.notifications_outlined,
-                  label: l.tr('pushNotifications'),
-                  value: _pushNotifications,
-                  onChanged: (v) => setState(() => _pushNotifications = v),
-                ),
-                Divider(
-                  height: 1,
-                  indent: 52.w,
-                  color: cs.surfaceContainerHighest,
-                ),
-                _buildToggleRow(
-                  cs: cs,
-                  icon: Icons.dark_mode_outlined,
-                  label: l.tr('darkMode'),
-                  value: isDark,
-                  onChanged: (v) {
-                    themeNotifier.value =
-                        v ? ThemeMode.dark : ThemeMode.light;
-                    setState(() {});
-                  },
-                ),
-                Divider(
-                  height: 1,
-                  indent: 52.w,
-                  color: cs.surfaceContainerHighest,
-                ),
-                _buildLanguageRow(cs, l),
-              ],
-            ),
-          ),
         ],
-      ),
-    );
-  }
-
-  // ---------- Language Row ----------
-
-  Widget _buildLanguageRow(ColorScheme cs, AppLocalizations l) {
-    return InkWell(
-      onTap: () async {
-        final languages = ['English (US)', 'Somali'];
-        final picked = await showModalBottomSheet<String>(
-          context: context,
-          shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-          ),
-          builder: (ctx) {
-            return SafeArea(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(height: 12.h),
-                  Container(
-                    width: 36.w,
-                    height: 4.h,
-                    decoration: BoxDecoration(
-                      color: cs.outlineVariant,
-                      borderRadius: BorderRadius.circular(2.r),
-                    ),
-                  ),
-                  SizedBox(height: 16.h),
-                  Text(
-                    l.tr('selectLanguage'),
-                    style: TextStyle(
-                      color: cs.onSurface,
-                      fontSize: 16.sp,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  SizedBox(height: 8.h),
-                  ...languages.map(
-                    (lang) => ListTile(
-                      title: Text(lang),
-                      trailing: lang == _language
-                          ? const Icon(Icons.check, color: AppColors.primary)
-                          : null,
-                      onTap: () => Navigator.pop(ctx, lang),
-                    ),
-                  ),
-                  SizedBox(height: 8.h),
-                ],
-              ),
-            );
-          },
-        );
-        if (picked != null && picked != _language) {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('app_language', picked);
-          localeNotifier.value = picked == 'Somali'
-              ? const Locale('so')
-              : const Locale('en');
-          setState(() => _language = picked);
-        }
-      },
-      borderRadius: BorderRadius.circular(12.r),
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 15.h),
-        child: Row(
-          children: [
-            Icon(Icons.language, color: AppColors.primary, size: 22.r),
-            SizedBox(width: 14.w),
-            Expanded(
-              child: Text(
-                l.tr('language'),
-                style: TextStyle(
-                  color: cs.onSurface,
-                  fontSize: 14.sp,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            Text(
-              _language,
-              style: TextStyle(
-                color: cs.outline,
-                fontSize: 13.sp,
-                fontWeight: FontWeight.w400,
-              ),
-            ),
-            SizedBox(width: 4.w),
-            Icon(Icons.chevron_right, color: cs.outline, size: 22.r),
-          ],
-        ),
       ),
     );
   }
@@ -479,7 +370,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             ),
             elevation: 4,
             shadowColor: AppColors.primary.withValues(alpha: 0.3),
-            textStyle: TextStyle(
+            textStyle: GoogleFonts.poppins(
               fontSize: 16.sp,
               fontWeight: FontWeight.w700,
               letterSpacing: 1,
@@ -524,41 +415,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         color: cs.onSurface,
         fontSize: 13.sp,
         fontWeight: FontWeight.w600,
-      ),
-    );
-  }
-
-  Widget _buildToggleRow({
-    required ColorScheme cs,
-    required IconData icon,
-    required String label,
-    required bool value,
-    required ValueChanged<bool> onChanged,
-  }) {
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 11.h),
-      child: Row(
-        children: [
-          Icon(icon, color: AppColors.primary, size: 22.r),
-          SizedBox(width: 14.w),
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: cs.onSurface,
-                fontSize: 14.sp,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-          Switch(
-            value: value,
-            onChanged: onChanged,
-            activeThumbColor: AppColors.white,
-            activeTrackColor: AppColors.primary,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-        ],
       ),
     );
   }

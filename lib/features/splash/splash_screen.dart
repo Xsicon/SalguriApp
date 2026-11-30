@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_strings.dart';
-import '../../services/supabase_service.dart';
+import 'package:salguri_core/salguri_core.dart';
+
+import '../auth/login_screen.dart';
 import '../dashboard/dashboard_screen.dart';
 import '../onboarding/onboarding_screen.dart';
 
@@ -42,12 +44,9 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   Future<void> _navigateNext() async {
-    await Future.delayed(const Duration(seconds: 3));
+    final results = await Future.wait([_destination(), Future.delayed(const Duration(milliseconds: 1200))]);
     if (!mounted) return;
-
-    final destination = SupabaseService.isAuthenticated
-        ? const DashboardScreen()
-        : const OnboardingScreen();
+    final destination = results.first as Widget;
 
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
@@ -58,6 +57,21 @@ class _SplashScreenState extends State<SplashScreen>
         transitionDuration: const Duration(milliseconds: 500),
       ),
     );
+  }
+
+  /// Whoever Firebase remembers is checked with the backend. Offline,
+  /// they go straight in and the screens show what this phone saved.
+  Future<Widget> _destination() async {
+    final auth = Salguri.instance.auth;
+    if (auth.firebaseUser == null) return await OnboardingScreen.wasSeen() ? const LoginScreen() : const OnboardingScreen();
+    try {
+      return switch (await auth.restore()) {
+        SignedIn() => const DashboardScreen(),
+        _ => const LoginScreen(),
+      };
+    } on ApiError catch (e) {
+      return e.isOffline ? const DashboardScreen() : const LoginScreen();
+    }
   }
 
   @override
@@ -125,11 +139,11 @@ class _SplashScreenState extends State<SplashScreen>
         child: Stack(
           children: [
             Positioned(
-              top: -80.h,
-              left: -80.w,
+              top: -80.r,
+              left: -80.r,
               child: Container(
-                width: 384.w,
-                height: 384.h,
+                width: 384.r,
+                height: 384.r,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: AppColors.white,
@@ -144,11 +158,11 @@ class _SplashScreenState extends State<SplashScreen>
               ),
             ),
             Positioned(
-              bottom: -80.h,
-              right: -80.w,
+              bottom: -80.r,
+              right: -80.r,
               child: Container(
-                width: 384.w,
-                height: 384.h,
+                width: 384.r,
+                height: 384.r,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: AppColors.white,
@@ -203,8 +217,8 @@ class _SplashScreenState extends State<SplashScreen>
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
         child: Container(
-          width: 96.w,
-          height: 96.h,
+          width: 96.r,
+          height: 96.r,
           decoration: BoxDecoration(
             color: AppColors.white10,
             borderRadius: BorderRadius.circular(24.r),
@@ -228,8 +242,8 @@ class _SplashScreenState extends State<SplashScreen>
   Widget _buildLogoIcon() {
     return Image.asset(
       'assets/images/icon.png',
-      width: 64.w,
-      height: 64.h,
+      width: 64.r,
+      height: 64.r,
       fit: BoxFit.contain,
     );
   }

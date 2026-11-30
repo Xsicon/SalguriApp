@@ -4,4 +4,8 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Debug builds only: the local backend and Firebase emulators
+         (backend/run-local.ps1) speak plain http. Release builds keep
+         Android's default of https only. -->
+    <application android:usesCleartextTraffic="true"/>
 </manifest>
